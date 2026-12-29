@@ -1,0 +1,59 @@
+[workspace]
+members = [
+    "crates/reftune-core",
+    "crates/reftune-innertube",
+    "crates/reftune-player",
+    "crates/reftune-storage",
+    "crates/reftune-os",
+    "crates/reftune-app",
+    "crates/reftune-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.9.0-beta.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Async & runtime
+tokio = { version = "1.40", features = ["full"] }
+
+# Serialization & Network
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip"] }
+url = "2.5"
+regex = "1.10"
+
+libmpv2 = { version = "=7.0.1", default-features = false }
+libmpv2-sys = "=4.0.1"
+
+# Storage
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Logging & observability
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# CLI & Utilities
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.28"
+thiserror = "2.0"
+anyhow = "1.0"
+parking_lot = "0.12"
+directories = "5.0"
+
+# Internal Crates
+reftune-core = { path = "crates/reftune-core" }
+reftune-innertube = { path = "crates/reftune-innertube" }
+reftune-player = { path = "crates/reftune-player" }
+reftune-storage = { path = "crates/reftune-storage" }
+reftune-os = { path = "crates/reftune-os" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

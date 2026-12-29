@@ -1,0 +1,17 @@
+[package]
+name = "reftune-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+reftune-core.workspace = true
+reftune-innertube.workspace = true
+reftune-player.workspace = true
+reftune-storage.workspace = true
+tokio.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+crossterm.workspace = true
+anyhow.workspace = true

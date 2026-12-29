@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>RefTune: third-party licenses</title>
+<style>body{font:15px/1.5 sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font-size:13px}</style>
+<h1>Third-party licenses</h1>
+<p>RefTune is licensed under MIT or Apache-2.0. It includes the software below.</p>
+<h2>libmpv</h2>
+<p>libmpv-2.dll is an unmodified LGPL build of <a href="https://github.com/mpv-player/mpv">mpv</a> with FFmpeg and other libraries,
+taken from the <a href="https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-28-ec8b33a694">mpv-winbuild release 2026-12-28-ec8b33a694</a>,
+which links to its source and build scripts. RefTune loads it as a separate file, so you can replace it with your own build.
+See lgpl-2.1.txt, lgpl-3.0.txt and gpl-3.0.txt in this folder.</p>
+<p>The Rust crates libmpv2 and libmpv2-sys (LGPL-2.1) are part of reftune.exe. RefTune's full source and build steps are public,
+so you can change these crates and build it again: <a href="https://github.com/fetra28/RefTune">github.com/fetra28/RefTune</a>.</p>
+<h2>Vulkan loader</h2>
+<p>vulkan-1.dll is an unmodified file from the LunarG Vulkan Runtime. See vulkan.txt in this folder.</p>
+<h2>Rust crates</h2>
+{{#each licenses}}
+<h3>{{name}}</h3>
+<ul>{{#each used_by}}<li>{{crate.name}} {{crate.version}}</li>{{/each}}</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</html>

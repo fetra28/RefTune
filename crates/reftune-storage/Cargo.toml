@@ -1,0 +1,16 @@
+[package]
+name = "reftune-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+reftune-core.workspace = true
+rusqlite.workspace = true
+reqwest.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true

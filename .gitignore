@@ -1,0 +1,17 @@
+/target
+/.libmpv
+**/*.rs.bk
+*.pdb
+*.m4a
+*.part
+*.db
+*.db-wal
+*.db-shm
+yt-dlp.exe
+yt-dlp
+.DS_Store
+Thumbs.db
+
+
+# Dokumen internal, tidak diunggah
+/prd_reftune_native_rust_desktop_music_client.md
