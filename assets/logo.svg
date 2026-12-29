@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2b2e4d"/><stop offset="1" stop-color="#14162a"/></linearGradient>
+<linearGradient id="wave" gradientUnits="userSpaceOnUse" x1="40" y1="0" x2="216" y2="0"><stop stop-color="#ff4d88"/><stop offset="1" stop-color="#ff8db4"/></linearGradient></defs>
+<rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
+<rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="3"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M56 72h104" stroke="#fff" stroke-opacity="0.55" stroke-width="16"/><path d="M56 184h68" stroke="#fff" stroke-opacity="0.55" stroke-width="16"/><path d="M56 128a20 20 0 0 1 36 0a20 20 0 0 0 36 0a20 20 0 0 1 36 0a20 20 0 0 0 36 0" stroke="url(#wave)" stroke-width="20"/></g></svg>

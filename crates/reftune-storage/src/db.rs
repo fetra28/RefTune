@@ -45,6 +45,17 @@ impl Database {
         Ok(())
     }
 
+    /// Salinan utuh ke file lain; salinan lama di sana diganti setelah yang baru selesai.
+    pub fn copy_to(&self, path: &Path) -> Result<()> {
+        let failed = |e: String| CoreError::Storage(format!("Failed to copy the library: {}", e));
+        let fresh = path.with_extension("new");
+        if fresh.exists() {
+            fs::remove_file(&fresh).map_err(|e| failed(e.to_string()))?;
+        }
+        self.conn.lock().execute("VACUUM INTO ?1", [fresh.to_string_lossy()]).map_err(|e| failed(e.to_string()))?;
+        fs::rename(&fresh, path).map_err(|e| failed(e.to_string()))
+    }
+
     pub fn default_dir() -> PathBuf {
         directories::ProjectDirs::from("com", "RefTune", "RefTune").map_or_else(|| PathBuf::from("."), |dirs| dirs.data_local_dir().into())
     }
@@ -94,7 +105,7 @@ impl Database {
     }
 
     fn init_schema(&self) -> Result<()> {
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
 
         conn.execute_batch(
             r#"
@@ -193,11 +204,10 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist ON playlist_tracks(playlist_id, position);
             CREATE INDEX IF NOT EXISTS idx_play_history_played_at ON play_history(played_at DESC);
             CREATE INDEX IF NOT EXISTS idx_audio_cache_accessed ON audio_cache(last_accessed_at ASC);
-
-            PRAGMA user_version = 1;
             "#
         )
         .map_err(|e| CoreError::Storage(format!("Failed to execute schema migrations: {}", e)))?;
+        link_to_account(&mut conn).map_err(|e| CoreError::Storage(format!("Failed to upgrade the library: {}", e)))?;
 
         // Seed system playlists (e.g. Liked Songs)
         let now = std::time::SystemTime::now()
@@ -214,6 +224,27 @@ impl Database {
 
         Ok(())
     }
+}
+
+/// Versi 2: kaitan dengan akun YouTube Music.
+/// `synced`: 0 hanya di perangkat, 1 datang dari akun, 2 sudah ada di perangkat sebelum tertaut.
+fn link_to_account(conn: &mut Connection) -> rusqlite::Result<()> {
+    // Kolomnya yang diperiksa, bukan `user_version`: RefTune 0.9 menulis ulang angka itu menjadi 1.
+    let done: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'synced')", [], |r| r.get(0))?;
+    if done {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE tracks ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE saved_items ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE playlists ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE playlists ADD COLUMN remote_id TEXT;
+         ALTER TABLE playlist_tracks ADD COLUMN set_video_id TEXT;
+         CREATE UNIQUE INDEX idx_playlists_remote ON playlists(remote_id);
+         PRAGMA user_version = 2;",
+    )?;
+    tx.commit()
 }
 
 fn current_timestamp() -> i64 {

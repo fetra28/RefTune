@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, Row};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-fn current_timestamp() -> i64 {
+pub(crate) fn current_timestamp() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -25,6 +25,23 @@ fn row_to_track(row: &Row) -> rusqlite::Result<Track> {
         loudness_db: row.get(8)?,
         is_liked: row.get::<_, i32>(9)? != 0,
     })
+}
+
+/// Playlist sistem "favorites" selalu berisi lagu yang disukai.
+pub(crate) fn mirror_favorites(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM playlist_tracks WHERE playlist_id = 'favorites' AND track_id NOT IN (SELECT video_id FROM tracks WHERE is_liked = 1)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
+         SELECT 'favorites', video_id,
+                (SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlist_id = 'favorites') + ROW_NUMBER() OVER (ORDER BY updated_at),
+                updated_at
+         FROM tracks WHERE is_liked = 1 AND video_id NOT IN (SELECT track_id FROM playlist_tracks WHERE playlist_id = 'favorites')",
+        [],
+    )?;
+    Ok(())
 }
 
 pub struct TrackRepository {
@@ -112,63 +129,32 @@ impl TrackRepository {
         }
     }
 
-    pub fn toggle_like(&self, video_id: &str) -> Result<bool> {
+    pub fn is_liked(&self, video_id: &str) -> bool {
         let conn = self.conn.lock();
-        let now = current_timestamp();
+        conn.query_row("SELECT is_liked FROM tracks WHERE video_id = ?1", [video_id], |r| r.get(0)).unwrap_or(false)
+    }
 
-        let current_liked: Option<i32> = conn
-            .query_row(
-                "SELECT is_liked FROM tracks WHERE video_id = ?1",
-                params![video_id],
-                |r| r.get(0),
-            )
-            .ok();
+    /// Mengembalikan keadaan barunya.
+    pub fn toggle_like(&self, video_id: &str) -> Result<bool> {
+        let liked = !self.is_liked(video_id);
+        self.set_liked(video_id, liked, false)?;
+        Ok(liked)
+    }
 
-        let new_liked = match current_liked {
-            Some(1) => 0,
-            Some(_) => 1,
-            None => {
-                conn.execute(
-                    "INSERT INTO tracks (video_id, title, artist_name, duration_ms, is_liked, created_at, updated_at)
-                     VALUES (?1, ?1, 'Unknown Artist', 0, 1, ?2, ?2)",
-                    params![video_id, now],
-                )
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-                1
-            }
-        };
-
-        if current_liked.is_some() {
-            conn.execute(
-                "UPDATE tracks SET is_liked = ?1, updated_at = ?2 WHERE video_id = ?3",
-                params![new_liked, now, video_id],
-            )
-            .map_err(|e| CoreError::Storage(format!("Failed to toggle like: {}", e)))?;
-        }
-
-        // Synchronize with 'favorites' system playlist
-        if new_liked == 1 {
-            let count: i64 = conn
-                .query_row(
-                    "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = 'favorites'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-
-            let _ = conn.execute(
-                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at)
-                 VALUES ('favorites', ?1, ?2, ?3)",
-                params![video_id, count as i32, now],
-            );
-        } else {
-            let _ = conn.execute(
-                "DELETE FROM playlist_tracks WHERE playlist_id = 'favorites' AND track_id = ?1",
-                params![video_id],
-            );
-        }
-
-        Ok(new_liked == 1)
+    /// `synced`: keadaan ini sudah sama dengan akun.
+    pub fn set_liked(&self, video_id: &str, liked: bool, synced: bool) -> Result<()> {
+        let error = |e: rusqlite::Error| CoreError::Storage(format!("Failed to save like: {}", e));
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(error)?;
+        tx.execute(
+            "INSERT INTO tracks (video_id, title, artist_name, duration_ms, is_liked, synced, created_at, updated_at)
+             VALUES (?1, ?1, 'Unknown Artist', 0, ?2, ?3, ?4, ?4)
+             ON CONFLICT(video_id) DO UPDATE SET is_liked = excluded.is_liked, synced = excluded.synced, updated_at = excluded.updated_at",
+            params![video_id, liked, liked && synced, current_timestamp()],
+        )
+        .map_err(error)?;
+        mirror_favorites(&tx).map_err(error)?;
+        tx.commit().map_err(error)
     }
 
     pub fn get_liked_tracks(&self) -> Result<Vec<Track>> {
@@ -248,7 +234,6 @@ impl PlaylistRepository {
             name: name.to_string(),
             description: description.map(|d| d.to_string()),
             cover_path: None,
-            is_synced_remote: false,
             remote_playlist_id: None,
             track_count: 0,
         })
@@ -260,7 +245,8 @@ impl PlaylistRepository {
             .prepare(
                 "SELECT p.id, p.name, p.description, COUNT(pt.track_id) as track_count,
                         (SELECT t.thumbnail_url FROM playlist_tracks c JOIN tracks t ON t.video_id = c.track_id
-                         WHERE c.playlist_id = p.id AND t.thumbnail_url IS NOT NULL ORDER BY c.position LIMIT 1)
+                         WHERE c.playlist_id = p.id AND t.thumbnail_url IS NOT NULL ORDER BY c.position LIMIT 1),
+                        p.remote_id
                  FROM playlists p
                  LEFT JOIN playlist_tracks pt ON p.id = pt.playlist_id
                  GROUP BY p.id
@@ -275,8 +261,7 @@ impl PlaylistRepository {
                     name: row.get(1)?,
                     description: row.get(2)?,
                     cover_path: row.get(4)?,
-                    is_synced_remote: false,
-                    remote_playlist_id: None,
+                    remote_playlist_id: row.get(5)?,
                     track_count: row.get::<_, i64>(3)? as usize,
                 })
             })
@@ -304,11 +289,11 @@ impl PlaylistRepository {
         let error = |e: rusqlite::Error| CoreError::Storage(format!("Failed to reorder playlist: {}", e));
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(error)?;
-        let mut rows: Vec<(String, i64)> = {
+        let mut rows: Vec<(String, i64, Option<String>)> = {
             let mut stmt = tx
-                .prepare("SELECT track_id, added_at FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position")
+                .prepare("SELECT track_id, added_at, set_video_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position")
                 .map_err(error)?;
-            let rows = stmt.query_map([playlist_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(error)?;
+            let rows = stmt.query_map([playlist_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(error)?;
             rows.collect::<rusqlite::Result<_>>().map_err(error)?
         };
         if from >= rows.len() || to >= rows.len() {
@@ -318,10 +303,10 @@ impl PlaylistRepository {
         rows.insert(to, row);
         // Posisi adalah bagian dari primary key, jadi semua baris ditulis ulang dalam satu transaksi.
         tx.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", [playlist_id]).map_err(error)?;
-        for (position, (track_id, added_at)) in rows.iter().enumerate() {
+        for (position, (track_id, added_at, set_id)) in rows.iter().enumerate() {
             tx.execute(
-                "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
-                params![playlist_id, track_id, position as i64, added_at],
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at, set_video_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![playlist_id, track_id, position as i64, added_at, set_id],
             )
             .map_err(error)?;
         }
@@ -566,20 +551,25 @@ impl SavedRepository {
 
     /// Menyimpan atau menghapus; mengembalikan `true` bila sekarang tersimpan.
     pub fn toggle(&self, item: &SavedItem) -> Result<bool> {
-        let error = |e: rusqlite::Error| CoreError::Storage(format!("Failed to save item: {}", e));
+        let saved = !self.contains(item);
+        self.set(item, saved, false)?;
+        Ok(saved)
+    }
+
+    pub fn contains(&self, item: &SavedItem) -> bool {
         let conn = self.conn.lock();
-        let removed = conn
-            .execute("DELETE FROM saved_items WHERE kind = ?1 AND browse_id = ?2", params![item.kind, item.browse_id])
-            .map_err(error)?;
-        if removed > 0 {
-            return Ok(false);
-        }
-        conn.execute(
-            "INSERT INTO saved_items (kind, browse_id, title, subtitle, thumbnail_url, saved_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![item.kind, item.browse_id, item.title, item.subtitle, item.thumbnail_url, current_timestamp()],
-        )
-        .map_err(error)?;
-        Ok(true)
+        conn.query_row("SELECT 1 FROM saved_items WHERE kind = ?1 AND browse_id = ?2", params![item.kind, item.browse_id], |_| Ok(())).is_ok()
+    }
+
+    /// `synced`: keadaan ini sudah sama dengan akun.
+    pub fn set(&self, item: &SavedItem, saved: bool, synced: bool) -> Result<()> {
+        let conn = self.conn.lock();
+        let done = if saved {
+            insert_saved(&conn, item, synced, current_timestamp())
+        } else {
+            conn.execute("DELETE FROM saved_items WHERE kind = ?1 AND browse_id = ?2", params![item.kind, item.browse_id]).map(|_| ())
+        };
+        done.map_err(|e| CoreError::Storage(format!("Failed to save item: {}", e)))
     }
 
     pub fn all(&self) -> Result<Vec<SavedItem>> {
@@ -595,6 +585,15 @@ impl SavedRepository {
             .map_err(error)?;
         rows.collect::<rusqlite::Result<_>>().map_err(error)
     }
+}
+
+pub(crate) fn insert_saved(conn: &Connection, item: &SavedItem, synced: bool, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO saved_items (kind, browse_id, title, subtitle, thumbnail_url, saved_at, synced) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(kind, browse_id) DO UPDATE SET synced = CASE WHEN synced = 0 AND excluded.synced = 1 THEN 2 ELSE synced END",
+        params![item.kind, item.browse_id, item.title, item.subtitle, item.thumbnail_url, at, synced],
+    )?;
+    Ok(())
 }
 
 pub struct LyricsRepository {

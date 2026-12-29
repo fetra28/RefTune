@@ -7,11 +7,12 @@ members = [
     "crates/reftune-os",
     "crates/reftune-app",
     "crates/reftune-cli",
+    "crates/reftune-login",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.9.0-beta.1"
+version = "1.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

@@ -7,6 +7,7 @@ $app = "$work\app"; $data = "$work\data"
 
 $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$app`"" -PassThru -Wait
 if ($p.ExitCode) { throw "Pemasangan gagal: $($p.ExitCode)" }
+if (-not (Test-Path "$app\reftune-login.exe")) { throw 'Jendela login tidak ikut dipasang' }
 "Loader Vulkan ikut dipasang: $(Test-Path "$app\vulkan-1.dll")"
 
 $run = Start-Process "$app\reftune.exe" -ArgumentList "--data-dir `"$data`"" -PassThru

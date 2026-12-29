@@ -9,7 +9,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use reftune_player::EQUALIZER_FREQUENCIES;
@@ -82,7 +82,7 @@ impl SettingsView {
 
     fn equalizer(&self, store: &Store, cx: &App) -> AnyElement {
         let theme = cx.theme().clone();
-        let current = store.prefs.equalizer;
+        let (current, on) = (store.prefs.equalizer, store.prefs.equalizer_on);
         let own: Vec<_> = store.prefs.presets.iter().map(|(name, gains)| (name.clone(), *gains)).collect();
         let mine = own.iter().find(|(_, gains)| *gains == current).map(|(name, _)| name.clone());
         let name = mine
@@ -100,7 +100,7 @@ impl SettingsView {
                     // Slider memakai `flex_1`, jadi tingginya hanya utuh di dalam baris.
                     h_flex()
                         .h(px(130.))
-                        .child(Slider::new(band).vertical().h_full().accessibility_label(format!("{frequency} Hz"))),
+                        .child(Slider::new(band).vertical().h_full().disabled(!on).accessibility_label(format!("{frequency} Hz"))),
                 )
                 .child(div().text_xs().text_color(theme.muted_foreground).child(label))
         });
@@ -110,8 +110,9 @@ impl SettingsView {
             .child(
                 h_flex()
                     .gap_2()
+                    .child(toggle("equalizer", T::Equalizer, on, Store::set_equalizer_on))
                     .child(
-                        Button::new("eq-preset").small().label(name).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+                        Button::new("eq-preset").small().disabled(!on).label(name).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
                             let all = EQ_PRESETS.iter().map(|(name, gains)| (name.to_string(), *gains)).chain(own.iter().cloned());
                             for (name, gains) in all {
                                 menu = menu.item(
@@ -181,10 +182,30 @@ impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let store_entity = store(cx);
+        let photo = store_entity.read(cx).account.profile.as_ref().map(|p| p.photo_url.clone());
+        let photo = photo.map(|url| avatar(url.as_deref(), px(32.), cx));
         let store = store_entity.read(cx);
         let prefs = &store.prefs;
         let setting = |title: T, help: &str, control: AnyElement| Setting { title, help: help.into(), control, below: false };
         let button = |id: &'static str, label: T| Button::new(id).small().label(label.s());
+
+        let busy = store.account.busy;
+        let sign_in = |label: T| button("sign-in", label).primary().disabled(busy.is_some()).on_click(|_, window, cx| ask_sign_in(window, cx));
+        let account = match &store.account.profile {
+            None => setting(T::YouTubeMusic, T::AccountHelp.s(), sign_in(busy.unwrap_or(T::SignIn)).into_any_element()),
+            Some(profile) => {
+                let ended = store.session_ended();
+                let status = if ended { T::AccountExpired.s().into() } else { T::LastSync.with(store.synced_ago()) };
+                let sync = if ended {
+                    sign_in(busy.unwrap_or(T::SignInAgain))
+                } else {
+                    button("sync", busy.unwrap_or(T::Sync)).disabled(busy.is_some()).on_click(|_, _, cx| act(cx, |s, cx| s.sync(cx)))
+                };
+                let sign_out = button("sign-out", T::SignOut).ghost().disabled(busy.is_some()).on_click(|_, window, cx| ask_sign_out(window, cx));
+                let control = h_flex().gap_2().children(photo).child(sync).child(sign_out);
+                setting(T::YouTubeMusic, &format!("{} {status}", T::SignedInAs.with(&profile.name)), control.into_any_element())
+            }
+        };
 
         let languages = vec![(0u8, T::LanguageSystem.s().into()), (1, "Bahasa Indonesia".into()), (2, "English".into())];
         let language_now = match prefs.language.as_str() {
@@ -204,6 +225,7 @@ impl Render for SettingsView {
                 toggle("close-to-tray", T::CloseToTray, prefs.close_to_tray, Store::set_close_to_tray),
             ));
         }
+        general.push(setting(T::Discord, T::DiscordHelp.s(), toggle("discord", T::Discord, prefs.discord, Store::set_discord)));
         general.push(setting(
             T::Shortcuts,
             "",
@@ -278,7 +300,7 @@ impl Render for SettingsView {
 
         let wanted = self.search.read(cx).value().trim().to_lowercase();
         let groups =
-            [(T::General, general), (T::Appearance, appearance), (T::Playback, playback), (T::Data, data), (T::About, about)].map(
+            [(T::Account, vec![account]), (T::General, general), (T::Appearance, appearance), (T::Playback, playback), (T::Data, data), (T::About, about)].map(
                 |(group, settings)| {
                     let shown: Vec<_> = settings
                         .into_iter()

@@ -160,7 +160,8 @@ fn tray_labels() -> [&'static str; 5] {
 
 pub fn create_tray(cx: &mut App) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let tray = TrayIntegration::new(tray_labels(), crate::logo::rgba(32), 32, move |event| {
+    let (logo, width) = crate::logo::tray();
+    let tray = TrayIntegration::new(tray_labels(), logo, width, move |event| {
         let _ = tx.send(event);
     });
     match tray {

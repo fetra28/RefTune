@@ -7,7 +7,7 @@ use reftune_storage::{CacheRepository, HistoryRepository, PlaylistRepository, Sa
 use std::collections::HashSet;
 use std::sync::Arc;
 
-const HOME_SETTING: &str = "home_feed";
+pub const HOME_SETTING: &str = "home_feed";
 const HISTORY_ROWS: usize = 500;
 
 #[derive(Clone, Default)]
@@ -366,6 +366,8 @@ mod tests {
             db: db.clone(),
             cache: Arc::new(CacheManager::at(&dir, db.clone()).unwrap()),
             lyrics: Arc::new(LyricsService::new()),
+            dir: dir.clone(),
+            gate: Arc::default(),
         };
         let get = |route: Route| runtime.block_on(load(route, services.clone()));
 

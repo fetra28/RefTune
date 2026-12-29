@@ -15,6 +15,10 @@ pub enum CoreError {
     #[error("YouTube asks for bot verification: {0}")]
     BotCheck(String),
 
+    /// Sesi akun habis atau dicabut; pengguna perlu login lagi.
+    #[error("Your YouTube Music session has ended. Sign in again.")]
+    SignedOut,
+
     #[error("Audio decode error: {0}")]
     AudioDecode(String),
 

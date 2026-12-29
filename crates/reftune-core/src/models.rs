@@ -134,7 +134,7 @@ pub struct Playlist {
     pub description: Option<String>,
     /// URL cover lagu pertama yang punya cover
     pub cover_path: Option<String>,
-    pub is_synced_remote: bool,
+    /// ID di YouTube Music bila playlist ini tertaut ke akun
     pub remote_playlist_id: Option<String>,
     pub track_count: usize,
 }

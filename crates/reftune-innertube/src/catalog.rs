@@ -15,28 +15,54 @@ const MAX_PLAYLIST_PAGES: usize = 50;
 const HOME_EXTRA_PAGES: usize = 2;
 
 impl InnerTubeClient {
-    async fn catalog_request(&self, endpoint: &str, query: &[(&str, &str)], mut body: Value) -> Result<Value> {
+    async fn catalog_request(&self, endpoint: &str, query: &[(&str, &str)], body: Value) -> Result<Value> {
+        self.request(endpoint, query, body, false).await
+    }
+
+    /// Memakai akun bila sudah login; tanpa login sama dengan `catalog_request`.
+    /// Bila sesinya habis, halaman tetap dibuka sebagai tamu dan akun dilepas sampai login lagi.
+    async fn account_request(&self, endpoint: &str, query: &[(&str, &str)], body: Value) -> Result<Value> {
+        if self.signed_in() {
+            match self.request(endpoint, query, body.clone(), true).await {
+                Err(CoreError::SignedOut) => self.set_account(None)?,
+                answer => return answer,
+            }
+        }
+        self.catalog_request(endpoint, query, body).await
+    }
+
+    pub(crate) async fn request(&self, endpoint: &str, query: &[(&str, &str)], mut body: Value, signed: bool) -> Result<Value> {
         body["context"] = self.web_remix_context();
-        if let Some(visitor) = self.catalog_visitor.get() {
+        // Identitas pengunjung akun tidak boleh terbawa ke permintaan anonim, dan sebaliknya.
+        let visitor_of = if signed { self.account_visitor() } else { self.catalog_visitor.clone() };
+        if let Some(visitor) = visitor_of.get() {
             body["context"]["client"]["visitorData"] = visitor.as_str().into();
         }
-        let response = self
+        let request = self
             .http
             .post(format!("{}/youtubei/v1/{}", self.origin, endpoint))
             .query(query)
             .header(reqwest::header::USER_AGENT, WEB_USER_AGENT)
-            .json(&body)
+            .json(&body);
+        let response = if signed { self.sign(request) } else { request }
             .send()
             .await
             .map_err(|e| CoreError::Network(format!("Catalog request failed: {}", e)))?;
         let status = response.status();
+        if signed && status == 401 {
+            return Err(CoreError::SignedOut);
+        }
         if !status.is_success() {
             return Err(CoreError::Api { status: status.as_u16(), message: format!("Catalog {} error", endpoint) });
         }
         let page: Value =
             response.json().await.map_err(|e| CoreError::Network(format!("Failed to parse catalog response: {}", e)))?;
+        // YouTube menjawab sesi yang habis dengan halaman biasa untuk tamu.
+        if signed && logged_in(&page) == Some(false) {
+            return Err(CoreError::SignedOut);
+        }
         if let Some(visitor) = page["responseContext"]["visitorData"].as_str() {
-            let _ = self.catalog_visitor.set(visitor.to_string());
+            let _ = visitor_of.set(visitor.to_string());
         }
         Ok(page)
     }
@@ -52,13 +78,13 @@ impl InnerTubeClient {
         if let Some(params) = mood {
             body["params"] = params.into();
         }
-        let mut page = self.catalog_request("browse", &[], body).await?;
+        let mut page = self.account_request("browse", &[], body).await?;
         let mut feed = parse_home(&page);
         for _ in 0..HOME_EXTRA_PAGES {
             let Some(token) = continuation(&page) else { break };
             let query = [("ctoken", token.as_str()), ("continuation", token.as_str()), ("type", "next")];
             // Halaman lanjutan hanya pelengkap: yang sudah ada tetap ditampilkan bila gagal.
-            let Ok(next) = self.catalog_request("browse", &query, json!({"continuation": token})).await else { break };
+            let Ok(next) = self.account_request("browse", &query, json!({"continuation": token})).await else { break };
             feed.shelves.extend(parse_home(&next).shelves);
             page = next;
         }
@@ -106,12 +132,12 @@ impl InnerTubeClient {
     /// Seluruh isi playlist, termasuk halaman lanjutannya. Menerima ID dengan atau tanpa awalan `VL`.
     pub async fn playlist(&self, id: &str) -> Result<CatalogPlaylist> {
         let id = id.strip_prefix("VL").unwrap_or(id);
-        let page = self.catalog_request("browse", &[], json!({"browseId": format!("VL{}", id)})).await?;
+        let page = self.account_request("browse", &[], json!({"browseId": format!("VL{}", id)})).await?;
         let (mut playlist, mut next) = parse_playlist(id, &page)?;
         for _ in 0..MAX_PLAYLIST_PAGES {
             let Some(token) = next.take() else { break };
             let query = [("ctoken", token.as_str()), ("continuation", token.as_str()), ("type", "next")];
-            let page = self.catalog_request("browse", &query, json!({"continuation": token})).await?;
+            let page = self.account_request("browse", &query, json!({"continuation": token})).await?;
             let tracks: Vec<Track> = list_items(&page).filter_map(track).collect();
             // Halaman tanpa lagu baru berarti server mengulang isi yang sama.
             if tracks.iter().all(|t| playlist.tracks.iter().any(|known| known.video_id == t.video_id)) {
@@ -122,6 +148,12 @@ impl InnerTubeClient {
         }
         Ok(playlist)
     }
+}
+
+/// `None` bila jawabannya tidak menyebutkannya.
+fn logged_in(page: &Value) -> Option<bool> {
+    let params = all(&page["responseContext"], "params").into_iter().filter_map(Value::as_array).flatten();
+    params.into_iter().find(|p| p["key"] == "logged_in").map(|p| p["value"] == "1")
 }
 
 /// Semua nilai `key` di mana pun dalam `json`, sesuai urutan dokumen.
@@ -140,17 +172,17 @@ fn find_all<'a>(json: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
     }
 }
 
-fn all<'a>(json: &'a Value, key: &str) -> Vec<&'a Value> {
+pub(crate) fn all<'a>(json: &'a Value, key: &str) -> Vec<&'a Value> {
     let mut out = Vec::new();
     find_all(json, key, &mut out);
     out
 }
 
-fn list_items(json: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn list_items(json: &Value) -> impl Iterator<Item = &Value> {
     all(json, "musicResponsiveListItemRenderer").into_iter()
 }
 
-fn text(runs: &Value) -> String {
+pub(crate) fn text(runs: &Value) -> String {
     runs["runs"].as_array().into_iter().flatten().filter_map(|r| r["text"].as_str()).collect()
 }
 
@@ -161,7 +193,7 @@ fn browse_target(endpoint: &Value) -> Option<(String, &str)> {
     Some((browse["browseId"].as_str()?.to_string(), page.trim_start_matches("MUSIC_PAGE_TYPE_")))
 }
 
-fn thumbnail(json: &Value) -> Option<String> {
+pub(crate) fn thumbnail(json: &Value) -> Option<String> {
     all(json, "thumbnails").first()?.as_array()?.last()?["url"].as_str().map(str::to_string)
 }
 
@@ -192,7 +224,7 @@ fn credits<'a>(runs: impl Iterator<Item = &'a Value>) -> Credits {
     out
 }
 
-fn track(item: &Value) -> Option<Track> {
+pub(crate) fn track(item: &Value) -> Option<Track> {
     let columns: Vec<&Value> = ["flexColumns", "fixedColumns"]
         .iter()
         .flat_map(|k| item[*k].as_array().into_iter().flatten())
@@ -276,7 +308,7 @@ fn entity(target: (String, &str), title: String, subtitle: &Value, thumbnail_url
 }
 
 /// Baris daftar: lagu, atau tautan ke album, artis, dan playlist.
-fn row_item(item: &Value) -> Option<CatalogItem> {
+pub(crate) fn row_item(item: &Value) -> Option<CatalogItem> {
     if let Some(target) = browse_target(&item["navigationEndpoint"]) {
         let column = |i: usize| &item["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"];
         return entity(target, text(column(0)), column(1), thumbnail(&item["thumbnail"]));
@@ -285,7 +317,7 @@ fn row_item(item: &Value) -> Option<CatalogItem> {
 }
 
 /// Kartu bergambar di rak: album, artis, playlist, atau video.
-fn card_item(card: &Value) -> Option<CatalogItem> {
+pub(crate) fn card_item(card: &Value) -> Option<CatalogItem> {
     let thumbnail_url = thumbnail(&card["thumbnailRenderer"]);
     if let Some(target) = browse_target(&card["navigationEndpoint"]) {
         return entity(target, text(&card["title"]), &card["subtitle"], thumbnail_url);
@@ -358,7 +390,7 @@ fn is_song(item: &Value) -> bool {
     all(item, "musicVideoType").first().and_then(|v| v.as_str()) == Some("MUSIC_VIDEO_TYPE_ATV")
 }
 
-fn header(json: &Value) -> Result<&Value> {
+pub(crate) fn header(json: &Value) -> Result<&Value> {
     ["musicResponsiveHeaderRenderer", "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer"]
         .iter()
         .find_map(|key| all(json, key).into_iter().next())
@@ -465,7 +497,7 @@ fn parse_radio(json: &Value) -> Vec<Track> {
 }
 
 /// Token halaman berikutnya, dalam format lama maupun baru.
-fn continuation(json: &Value) -> Option<String> {
+pub(crate) fn continuation(json: &Value) -> Option<String> {
     let old = all(json, "nextContinuationData").first().and_then(|c| c["continuation"].as_str());
     old.or_else(|| all(json, "continuationCommand").first()?["token"].as_str()).map(str::to_string)
 }
@@ -485,7 +517,7 @@ fn parse_playlist(id: &str, json: &Value) -> Result<(CatalogPlaylist, Option<Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn run(text: &str, page: &str) -> Value {
@@ -592,7 +624,7 @@ mod tests {
     }
 
     /// Server kecil yang menjawab setiap permintaan (baris pertama dan body) dengan status dan JSON.
-    fn serve(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> String {
+    pub(crate) fn serve(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -638,6 +670,43 @@ mod tests {
         let playlist = tokio::time::timeout(std::time::Duration::from_secs(10), api.playlist("PL")).await.unwrap().unwrap();
         assert_eq!(playlist.tracks.iter().map(|t| t.video_id.as_str()).collect::<String>(), "abcb");
         assert_eq!(playlist.tracks[0].artist_name, "X");
+    }
+
+    #[tokio::test]
+    async fn only_account_pages_carry_the_cookie() {
+        use std::sync::{Arc, Mutex};
+        let signed = Arc::new(Mutex::new(Vec::new()));
+        let seen = signed.clone();
+        let origin = serve(move |request| {
+            let path = request.split_whitespace().nth(1).unwrap().split('?').next().unwrap().to_string();
+            let has = |name: &str| request.to_lowercase().contains(&format!("\r\n{name}: "));
+            assert_eq!(has("cookie"), has("authorization"));
+            if has("cookie") {
+                seen.lock().unwrap().push(path.clone());
+            }
+            if path == "/" {
+                return (200, r#""VISITOR_DATA":"tamu""#.into());
+            }
+            let guest = json!({"responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_in", "value": "0"}]}]}});
+            (200, if request.contains("PLhabis") { guest } else { json!({}) }.to_string())
+        });
+        let api = crate::InnerTubeClient::with_locale("ID", "id").with_origin(origin);
+        let engine_copy = api.clone();
+        api.set_account(Some("SAPISID=kunci")).unwrap();
+        for api in [&api, &engine_copy] {
+            let _ = api.get_stream_info("a").await;
+            let _ = (api.search_all("a").await, api.search_songs("a").await, api.suggestions("a").await, api.radio("a").await);
+        }
+        assert!(signed.lock().unwrap().is_empty(), "pemutaran dan pencarian harus anonim");
+        api.home(None).await.unwrap();
+        assert_eq!(*signed.lock().unwrap(), ["/youtubei/v1/browse"]);
+        assert!(matches!(api.account_playlist("PLhabis").await, Err(CoreError::SignedOut)));
+        // Sesi yang habis: halaman dibuka sebagai tamu, dan akun tidak dipakai lagi.
+        assert!(!matches!(api.playlist("PLhabis").await, Err(CoreError::SignedOut)));
+        assert!(!api.signed_in());
+        api.home(None).await.unwrap();
+        assert_eq!(signed.lock().unwrap().len(), 3);
+        assert!(matches!(api.library(crate::LibraryKind::Albums).await, Err(CoreError::SignedOut)));
     }
 
     #[tokio::test]

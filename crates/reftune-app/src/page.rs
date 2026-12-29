@@ -1,5 +1,6 @@
 //! Satu tampilan untuk semua halaman. Isinya diubah menjadi baris, dan hanya baris yang terlihat yang digambar.
 use crate::content::{self, arrange, Content, Hero, PlayMode, Section, Sort};
+use crate::account::PlaylistChange;
 use crate::i18n::{long_duration, T};
 use crate::route::Route;
 use crate::store::{act, navigate, store, AppEvent};
@@ -427,7 +428,7 @@ impl PageView {
             .drag_over::<DragTrack>(move |style, _, _, _| style.border_t_2().border_color(theme.link))
             .on_drop(move |drag: &DragTrack, _, cx| {
                 let (from, playlist) = (drag.index, playlist.clone());
-                act(cx, |s, cx| s.edit_playlist(cx, |p| p.move_track(&playlist, from, index)));
+                act(cx, |s, cx| s.change_playlist(&playlist, PlaylistChange::Move { from, to: index }, cx));
             })
             .child(row)
             .into_any_element()

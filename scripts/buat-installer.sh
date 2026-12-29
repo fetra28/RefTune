@@ -17,10 +17,11 @@ curl -fsSL -o "$out/vulkan.zip" "https://sdk.lunarg.com/sdk/download/$vulkan/win
 cp "$out/VulkanRT-X64-$vulkan-Components/x64/vulkan-1.dll" "$stage/"
 cp "$out/VulkanRT-X64-$vulkan-Components/VulkanRT-License.txt" "$stage/licenses/vulkan.txt"
 
-cargo build --release --locked -p reftune-app
-cp target/release/reftune.exe .libmpv/libmpv-2.dll "$stage/"
+cargo build --release --locked -p reftune-app -p reftune-login
+cp target/release/reftune.exe target/release/reftune-login.exe .libmpv/libmpv-2.dll "$stage/"
 cp LICENSE-MIT LICENSE-APACHE installer/licenses/*.txt "$stage/licenses/"
 cargo about generate --locked --fail -c installer/about.toml -m crates/reftune-app/Cargo.toml installer/about.hbs -o "$stage/licenses/THIRD-PARTY.html"
+cargo about generate --locked --fail -c installer/about.toml -m crates/reftune-login/Cargo.toml installer/about.hbs -o "$stage/licenses/THIRD-PARTY-login.html"
 
 export MSYS2_ARG_CONV_EXCL='*'
 "$iscc" /Qp "/DVersion=$version" "/DStage=$(cygpath -w "$stage")" "/DOut=$(cygpath -w "$out")" "$(cygpath -w installer/reftune.iss)"

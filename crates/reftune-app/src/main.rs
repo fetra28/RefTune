@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod content;
 mod covers;
 mod i18n;
@@ -35,7 +36,7 @@ icon_assets!(
     ExtraIcons,
     [
         Bookmark, BookmarkCheck, ChartColumn, Clock, CloudOff, Disc3, Download, Expand, Fullscreen, House, Import, Keyboard, Library, Link, ListEnd, ListMusic, ListPlus,
-        LogOut, MicVocal, Music, PanelLeftClose, PanelLeftOpen, Pencil, PictureInPicture2, Pin, Radio, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Trash, Volume1, Volume2,
+        LogOut, MicVocal, Music, PanelLeftClose, PanelLeftOpen, Pencil, PictureInPicture2, Pin, Radio, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Trash, Upload, Volume1, Volume2,
         VolumeX
     ]
 );
@@ -108,7 +109,7 @@ fn run() -> Result<()> {
     let prefs = store::Prefs::load(&db);
     i18n::set_language(if prefs.language.is_empty() { i18n::system_language() } else { &prefs.language });
     let api = InnerTubeClient::with_locale(detect_system_region().0, i18n::language());
-    let services = store::Services { api: api.clone(), db: db.clone(), cache: Arc::new(cache), lyrics: Arc::new(LyricsService::new()) };
+    let services = store::Services { api: api.clone(), db: db.clone(), cache: Arc::new(cache), lyrics: Arc::new(LyricsService::new()), dir, gate: Arc::default() };
     let engine = Engine::start(api, db, services.cache.clone(), EngineOptions::default())?;
 
     gpui_kit::application().with_assets(AppAssets).run(move |cx| {

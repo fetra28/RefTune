@@ -1,4 +1,5 @@
 //! Jendela utama: title bar, sidebar, halaman, panel kanan, dan player bar.
+use crate::account::PlaylistChange;
 use crate::i18n::{language, T};
 use crate::lyrics::LyricsState;
 use crate::page::PageView;
@@ -299,12 +300,13 @@ impl Shell {
             AppEvent::RenamePlaylist(id, name) => {
                 let id = id.clone();
                 ask_name(T::Rename, T::PlaylistName, name, T::Save, window, cx, move |name, cx| {
-                    act(cx, |s, cx| s.edit_playlist(cx, |p| p.rename(&id, name)))
+                    act(cx, |s, cx| s.change_playlist(&id, PlaylistChange::Rename(name.into()), cx))
                 });
             }
             AppEvent::DeletePlaylist(id, name) => {
                 let (id, shell) = (id.clone(), cx.entity().downgrade());
-                confirm(T::Delete, T::DeletePlaylistAsk.with(name), T::Delete, window, cx, move |cx| {
+                let ask = if store(cx).read(cx).remote_id(&id).is_some() { T::DeleteLinkedAsk } else { T::DeletePlaylistAsk };
+                confirm(T::Delete, ask.with(name), T::Delete, window, cx, move |cx| {
                     let _ = shell.update(cx, |shell, cx| {
                         if shell.view().route(cx) == Route::Local(id.clone()) {
                             cx.defer(|cx| navigate(Route::Library(LibraryTab::Playlists), cx));
@@ -557,7 +559,13 @@ impl Shell {
                         )
                         .children(suggestions),
                 )
-                .child(div().flex_1()),
+                .child(
+                    h_flex().flex_1().justify_end().px_2().child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(account_button(width < ICONS_ONLY, cx)),
+                    ),
+                ),
         )
     }
 

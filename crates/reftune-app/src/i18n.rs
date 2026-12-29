@@ -197,6 +197,36 @@ texts! {
     TopAlbums: "Top albums", "Album teratas";
     Times: "{} plays", "{} kali";
 
+    Account: "Account", "Akun";
+    YouTubeMusic: "YouTube Music", "YouTube Music";
+    AccountHelp: "Sign in to see your likes, playlists, albums and artists here. RefTune works without an account too.", "Masuk untuk melihat lagu disukai, playlist, album, dan artis Anda di sini. RefTune tetap bisa dipakai tanpa akun.";
+    SignIn: "Sign in with Google", "Masuk dengan Google";
+    SignInShort: "Sign in", "Masuk";
+    SignInAgain: "Sign in again", "Masuk lagi";
+    SignInRisk: "RefTune is not an official app. Using an account in it may break YouTube's terms, and Google could restrict that account. A spare account is safer.\n\nSync works both ways. What you like, save, add, rename or delete here also changes on YouTube Music.\n\nGoogle's own sign-in page opens in a separate window. RefTune does not read or store your password. It keeps the sign-in session encrypted on this computer.", "RefTune bukan aplikasi resmi. Memakai akun di sini bisa melanggar ketentuan YouTube, dan Google dapat membatasi akun itu. Akun cadangan lebih aman.\n\nSinkron berjalan dua arah. Yang Anda sukai, simpan, tambah, ubah namanya, atau hapus di sini juga berubah di YouTube Music.\n\nHalaman login milik Google terbuka di jendela terpisah. RefTune tidak membaca atau menyimpan kata sandi Anda. Sesi login disimpan terenkripsi di komputer ini.";
+    Continue: "Continue", "Lanjutkan";
+    SigningIn: "Waiting for sign-in", "Menunggu login";
+    SignInFailed: "Could not sign in: {}", "Gagal masuk: {}";
+    SignedInAs: "Signed in as {}.", "Masuk sebagai {}.";
+    LastSync: "Last sync: {}", "Sinkron terakhir: {}";
+    Sync: "Sync now", "Sinkronkan";
+    Syncing: "Syncing", "Menyinkronkan";
+    SyncFailed: "Sync stopped. {}", "Sinkron berhenti. {}";
+    SignOut: "Sign out", "Keluar akun";
+    SigningOut: "Signing out", "Sedang keluar";
+    SignOutAsk: "Sign out? Likes, playlists and saved items that came from this account are removed from this computer. Nothing changes on YouTube Music.", "Keluar dari akun? Lagu disukai, playlist, dan simpanan yang berasal dari akun ini dihapus dari komputer ini. Di YouTube Music tidak ada yang berubah.";
+    AccountExpired: "Your YouTube Music session has ended. Sign in again in Settings; music keeps playing without it.", "Sesi YouTube Music Anda habis. Masuk lagi di Pengaturan; musik tetap bisa diputar tanpanya.";
+    AccountOffline: "YouTube Music could not be reached, so nothing was changed.", "YouTube Music tidak dapat dihubungi, jadi tidak ada yang diubah.";
+    AccountFailed: "YouTube Music did not accept the change: {}", "YouTube Music tidak menerima perubahan ini: {}";
+    UploadPlaylist: "Send to YouTube Music", "Kirim ke YouTube Music";
+    PlaylistUploaded: "Playlist is now in your YouTube Music account, set to private", "Playlist sudah ada di akun YouTube Music Anda sebagai playlist privat";
+    DeleteLinkedAsk: "Delete playlist “{}”? It is also deleted from YouTube Music and cannot be restored.", "Hapus playlist “{}”? Playlist ini juga dihapus dari YouTube Music dan tidak dapat dipulihkan.";
+    Never: "never", "belum pernah";
+    JustNow: "just now", "baru saja";
+    MinutesAgo: "{} min ago", "{} menit lalu";
+    HoursAgo: "{} h ago", "{} jam lalu";
+    DaysAgo: "{} days ago", "{} hari lalu";
+
     General: "General", "Umum";
     Appearance: "Appearance", "Tampilan";
     Playback: "Playback", "Pemutaran";
@@ -208,6 +238,8 @@ texts! {
     LanguageSystem: "Follow system", "Ikuti sistem";
     CloseToTray: "Keep playing when the window is closed", "Tetap memutar saat jendela ditutup";
     CloseToTrayHelp: "The close button hides RefTune to the system tray.", "Tombol tutup menyembunyikan RefTune ke system tray.";
+    Discord: "Show the current song on Discord", "Tampilkan lagu yang diputar di Discord";
+    DiscordHelp: "Sends the title, artist and cover to Discord while a song plays. Discord must be open.", "Mengirim judul, artis, dan cover ke Discord selama lagu diputar. Discord harus terbuka.";
     ThemeColor: "Color", "Warna";
     ThemeMode: "Mode", "Mode";
     Dark: "Dark", "Gelap";
@@ -239,7 +271,7 @@ texts! {
     Log: "Log", "Log";
     LogHelp: "Useful when reporting a problem. It is never sent anywhere; check it before sharing.", "Berguna saat melaporkan masalah. Log tidak pernah dikirim; periksa isinya sebelum dibagikan.";
     OpenFolder: "Open folder", "Buka folder";
-    PrivacyText: "No telemetry. Your library, history and stats stay on this device.", "Tanpa telemetri. Koleksi, riwayat, dan statistik tetap di perangkat ini.";
+    PrivacyText: "No telemetry. History and stats stay on this device. If you sign in, likes, playlists and saved items are synced with your YouTube Music account.", "Tanpa telemetri. Riwayat dan statistik tetap di perangkat ini. Bila Anda masuk, lagu disukai, playlist, dan simpanan disinkronkan dengan akun YouTube Music Anda.";
 
     Shortcuts: "Keyboard shortcuts", "Pintasan keyboard";
     CollapseSidebar: "Collapse sidebar", "Ciutkan sidebar";

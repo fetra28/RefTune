@@ -15,6 +15,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
+SetupIconFile=..\assets\logo.ico
 UninstallDisplayIcon={app}\reftune.exe
 WizardStyle=modern
 Compression=lzma2/max
@@ -27,6 +28,7 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "{#Stage}\reftune.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\reftune-login.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; libmpv tidak dapat dimuat tanpa loader Vulkan. Loader dari driver kartu grafis didahulukan bila ada.
 Source: "{#Stage}\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: not FileExists(ExpandConstant('{sys}\vulkan-1.dll'))

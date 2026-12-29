@@ -1,20 +1,24 @@
 //! Keadaan aplikasi yang dipakai semua tampilan, dan semua tindakan pengguna.
+use crate::account::{Account, PlaylistChange};
 use crate::i18n::{self, T};
-use crate::route::{saved_item, Route};
+use crate::route::{saved_item, track_link, Route};
 use crate::theme::{self, Preset};
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global};
 use reftune_core::{CatalogItem, PlaybackState, Playlist, RepeatMode, Track};
 use reftune_innertube::{InnerTubeClient, LyricsService};
-use reftune_os::{MediaControlEvent, MediaControlsIntegration, SeekDirection};
+use reftune_os::{Discord, MediaControlEvent, MediaControlsIntegration, NowPlaying, SeekDirection};
 use reftune_player::{Engine, EngineCommand, EngineEvent, EngineStatus};
 use reftune_storage::{
     CacheManager, CacheRepository, Database, HistoryRepository, PlaylistRepository, SavedItem, SavedRepository, TrackRepository,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const SEEK_STEP_MS: i64 = 5_000;
 pub const DEFAULT_CACHE_GB: u64 = 2;
+/// Application ID dari Discord Developer Portal; bukan rahasia.
+const DISCORD_APP_ID: &str = "1587432386864615436";
 
 /// Dapat dikirim ke tugas latar belakang.
 #[derive(Clone)]
@@ -23,6 +27,9 @@ pub struct Services {
     pub db: Database,
     pub cache: Arc<CacheManager>,
     pub lyrics: Arc<LyricsService>,
+    pub dir: PathBuf,
+    /// Dipegang oleh satu pekerjaan yang menyentuh akun.
+    pub gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub enum AppEvent {
@@ -61,8 +68,10 @@ pub struct Prefs {
     pub autoplay: bool,
     pub normalize: bool,
     pub equalizer: [f32; 10],
+    pub equalizer_on: bool,
     pub presets: BTreeMap<String, [f32; 10]>,
     pub close_to_tray: bool,
+    pub discord: bool,
     pub reduce_motion: bool,
     pub sidebar_collapsed: bool,
     pub cache_gb: u64,
@@ -92,8 +101,10 @@ impl Prefs {
             autoplay: on("autoplay", true),
             normalize: on("normalize", true),
             equalizer: serde_json::from_str(&json("equalizer")).unwrap_or_default(),
+            equalizer_on: on("equalizer_on", true),
             presets: serde_json::from_str(&json("equalizer_presets")).unwrap_or_default(),
             close_to_tray: on("close_to_tray", false),
+            discord: on("discord", false),
             reduce_motion: on("reduce_motion", false),
             sidebar_collapsed: on("sidebar_collapsed", false),
             cache_gb: read("cache_limit_gb").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_CACHE_GB),
@@ -116,11 +127,13 @@ pub struct Store {
     downloading: Option<Track>,
     pub playlists: Vec<Playlist>,
     pub saved: Vec<SavedItem>,
+    pub account: Account,
     /// Naik setiap kali isi koleksi berubah, supaya halaman lokal memuat ulang.
     pub revision: u64,
     pub prefs: Prefs,
     media: Option<MediaControlsIntegration>,
     media_position_ms: u64,
+    discord: Option<Discord>,
 }
 
 impl EventEmitter<AppEvent> for Store {}
@@ -170,6 +183,7 @@ pub fn init(services: Services, engine: Engine, prefs: Prefs, cx: &mut App) -> E
         })
         .detach();
         let mut store = Store {
+            account: Account::restore(&services),
             services,
             engine: Some(engine),
             clock,
@@ -186,16 +200,19 @@ pub fn init(services: Services, engine: Engine, prefs: Prefs, cx: &mut App) -> E
             prefs,
             media: None,
             media_position_ms: 0,
+            discord: None,
         };
+        store.connect_discord();
         store.send(EngineCommand::SetVolume(store.prefs.volume as f64));
         store.send(EngineCommand::SetMuted(store.prefs.muted));
         store.send(EngineCommand::SetShuffle(store.prefs.shuffle));
         store.send(EngineCommand::SetRepeat(store.prefs.repeat));
         store.send(EngineCommand::SetAutoplay(store.prefs.autoplay));
         store.send(EngineCommand::SetNormalize(store.prefs.normalize));
-        store.send(EngineCommand::SetEqualizer(store.prefs.equalizer));
+        store.send_equalizer();
         store.services.cache.set_max_size(store.prefs.cache_gb << 30);
         store.library_changed(cx);
+        store.sync_if_old(cx);
         store
     });
     cx.set_global(GlobalStore(store.clone()));
@@ -212,6 +229,7 @@ impl Store {
     /// Untuk menghentikan musik dan mencatat waktu dengar saat keluar.
     pub fn take_engine(&mut self) -> Option<Engine> {
         self.media = None;
+        self.discord = None;
         self.engine.take()
     }
 
@@ -235,16 +253,16 @@ impl Store {
         cx.emit(AppEvent::Toast { text: text.into(), error: false });
     }
 
-    fn fail(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn fail(&self, text: impl Into<String>, cx: &mut Context<Self>) {
         cx.emit(AppEvent::Toast { text: text.into(), error: true });
     }
 
     /// Melaporkan kegagalan penyimpanan; mengembalikan nilai bila berhasil.
-    fn check<R>(&self, result: reftune_core::Result<R>, cx: &mut Context<Self>) -> Option<R> {
+    pub(crate) fn check<R>(&self, result: reftune_core::Result<R>, cx: &mut Context<Self>) -> Option<R> {
         result.map_err(|e| self.fail(e.to_string(), cx)).ok()
     }
 
-    fn library_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn library_changed(&mut self, cx: &mut Context<Self>) {
         let db = &self.services.db;
         self.liked = TrackRepository::new(db).get_liked_tracks().unwrap_or_default().into_iter().map(|t| t.video_id).collect();
         self.offline = CacheRepository::new(db).get_pinned_ids().unwrap_or_default().into_iter().collect();
@@ -280,6 +298,7 @@ impl Store {
                 media.update_playback(&status.state, clock.position_ms);
             }
         }
+        self.show_on_discord(&status);
         if new_track || new_state || !same_queue {
             self.track = status.track;
             self.state = status.state;
@@ -301,6 +320,32 @@ impl Store {
             EngineEvent::Retrying { track, reason } => tracing::warn!("Mencoba ulang {}: {reason}", track.video_id),
             EngineEvent::TrackStarted { .. } | EngineEvent::Stopped { reason: None } => {}
         }
+    }
+
+    // ---- Discord
+
+    fn connect_discord(&mut self) {
+        self.discord = self.prefs.discord.then(|| Discord::start(DISCORD_APP_ID));
+    }
+
+    fn show_on_discord(&mut self, status: &EngineStatus) {
+        let Some(discord) = &mut self.discord else { return };
+        discord.show(match (&status.state, &status.track) {
+            // Selama memuat, kartu sebelumnya dibiarkan.
+            (PlaybackState::Buffering, _) => return,
+            (PlaybackState::Playing, Some(track)) => {
+                let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as i64);
+                Some(NowPlaying {
+                    title: track.title.clone(),
+                    artist: track.artist_name.clone(),
+                    cover_url: track.thumbnail_url.clone(),
+                    link: track_link(&track.video_id),
+                    started_at_ms: now - status.position_ms as i64,
+                    duration_ms: status.duration_ms,
+                })
+            }
+            _ => None,
+        });
     }
 
     // ---- Media key
@@ -513,11 +558,17 @@ impl Store {
     pub fn toggle_like(&mut self, track: &Track, cx: &mut Context<Self>) {
         let tracks = TrackRepository::new(&self.services.db);
         let result = tracks.upsert(track).and_then(|_| tracks.toggle_like(&track.video_id));
-        self.check(result, cx);
+        let liked = self.check(result, cx);
         self.library_changed(cx);
+        if let (Some(liked), true) = (liked, self.is_linked()) {
+            self.send_like(&track.video_id, liked, cx);
+        }
     }
 
     pub fn create_playlist(&mut self, name: &str, tracks: &[Track], cx: &mut Context<Self>) {
+        if self.is_linked() {
+            return self.send_new_playlist(name, tracks, cx);
+        }
         let playlists = PlaylistRepository::new(&self.services.db);
         let result = playlists.create(name, None).and_then(|p| tracks.iter().try_for_each(|t| playlists.add_track(&p.id, t)));
         if self.check(result, cx).is_some() && !tracks.is_empty() {
@@ -527,6 +578,9 @@ impl Store {
     }
 
     pub fn add_to_playlist(&mut self, id: &str, tracks: &[Track], cx: &mut Context<Self>) {
+        if let Some(remote) = self.remote_id(id) {
+            return self.send_tracks(id, remote, tracks, cx);
+        }
         let playlists = PlaylistRepository::new(&self.services.db);
         let result = tracks.iter().try_for_each(|t| playlists.add_track(id, t));
         if self.check(result, cx).is_some() {
@@ -536,14 +590,27 @@ impl Store {
         self.library_changed(cx);
     }
 
-    pub fn edit_playlist(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&PlaylistRepository) -> reftune_core::Result<()>) {
-        let result = edit(&PlaylistRepository::new(&self.services.db));
+    pub fn change_playlist(&mut self, id: &str, change: PlaylistChange, cx: &mut Context<Self>) {
+        if let Some(remote) = self.remote_id(id) {
+            return self.send_playlist_change(id, remote, change, cx);
+        }
+        let playlists = PlaylistRepository::new(&self.services.db);
+        let result = match change {
+            PlaylistChange::Move { from, to } => playlists.move_track(id, from, to),
+            PlaylistChange::Remove(video_id) => playlists.remove_track(id, &video_id),
+            PlaylistChange::Rename(name) => playlists.rename(id, &name),
+        };
         self.check(result, cx);
         self.library_changed(cx);
     }
 
     pub fn delete_playlist(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.edit_playlist(cx, |playlists| playlists.delete(id));
+        if let Some(remote) = self.remote_id(id) {
+            return self.send_playlist_delete(id, remote, cx);
+        }
+        let result = PlaylistRepository::new(&self.services.db).delete(id);
+        self.check(result, cx);
+        self.library_changed(cx);
         if self.is_pinned("local", id) {
             self.toggle_pin("local", id, cx);
         }
@@ -554,7 +621,11 @@ impl Store {
     }
 
     pub fn toggle_saved(&mut self, item: &CatalogItem, cx: &mut Context<Self>) {
-        let Some(item) = saved_item(item) else { return };
+        let Some(row) = saved_item(item) else { return };
+        if self.is_linked() {
+            return self.send_saved(item, !self.is_saved(&row.kind, &row.browse_id), cx);
+        }
+        let item = row;
         let result = SavedRepository::new(&self.services.db).toggle(&item);
         if self.check(result, cx) == Some(false) && self.is_pinned(&item.kind, &item.browse_id) {
             self.toggle_pin(&item.kind, &item.browse_id, cx);
@@ -679,8 +750,20 @@ impl Store {
 
     pub fn drag_equalizer(&mut self, bands: [f32; 10], cx: &mut Context<Self>) {
         self.prefs.equalizer = bands;
-        self.send(EngineCommand::SetEqualizer(bands));
+        self.send_equalizer();
         cx.notify();
+    }
+
+    /// Saat dimatikan, setelan band tetap tersimpan.
+    pub fn set_equalizer_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.equalizer_on = on;
+        self.set_on("equalizer_on", on);
+        self.send_equalizer();
+        cx.notify();
+    }
+
+    fn send_equalizer(&self) {
+        self.send(EngineCommand::SetEqualizer(if self.prefs.equalizer_on { self.prefs.equalizer } else { [0.; 10] }));
     }
 
     pub fn save_preset(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -698,6 +781,16 @@ impl Store {
     pub fn set_close_to_tray(&mut self, on: bool, cx: &mut Context<Self>) {
         self.prefs.close_to_tray = on;
         self.set_on("close_to_tray", on);
+        cx.notify();
+    }
+
+    pub fn set_discord(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.discord = on;
+        self.set_on("discord", on);
+        self.connect_discord();
+        if let Some(status) = self.engine.as_ref().map(|engine| engine.watch_status().borrow().clone()) {
+            self.show_on_discord(&status);
+        }
         cx.notify();
     }
 

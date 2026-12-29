@@ -1,5 +1,6 @@
 //! Bagian yang dipakai beberapa tampilan: tombol, cover, baris lagu, kartu, menu, dan dialog.
 #![allow(clippy::type_complexity)]
+use crate::account::PlaylistChange;
 use crate::covers;
 use crate::i18n::{clock, T};
 use crate::route::{route_link, track_link, Route};
@@ -8,11 +9,10 @@ use gpui_kit::assets::IconName as I;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, WindowExt};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use reftune_core::{CatalogItem, Track};
-use reftune_storage::PlaylistRepository;
 use std::rc::Rc;
 
 pub type Run = Rc<dyn Fn(&mut App)>;
@@ -95,7 +95,7 @@ pub fn track_menu(menu: PopupMenu, track: &Track, local: Option<LocalRow>, windo
         menu = menu.separator();
         let shift = |to: usize| {
             let playlist = playlist.clone();
-            move |cx: &mut App| act(cx, |s, cx| s.edit_playlist(cx, |p| p.move_track(&playlist, index, to)))
+            move |cx: &mut App| act(cx, |s, cx| s.change_playlist(&playlist, PlaylistChange::Move { from: index, to }, cx))
         };
         if index > 0 {
             menu = menu.item(menu_item(I::ArrowUp, T::MoveUp.s(), shift(index - 1)));
@@ -105,7 +105,7 @@ pub fn track_menu(menu: PopupMenu, track: &Track, local: Option<LocalRow>, windo
         }
         let (playlist, id) = (playlist.clone(), track.video_id.clone());
         menu = menu.item(menu_item(I::Close, T::RemoveFromPlaylist.s(), move |cx| {
-            act(cx, |s, cx| s.edit_playlist(cx, |p: &PlaylistRepository| p.remove_track(&playlist, &id)))
+            act(cx, |s, cx| s.change_playlist(&playlist, PlaylistChange::Remove(id.clone()), cx))
         }));
     }
     menu = menu.separator();
@@ -155,10 +155,15 @@ pub fn item_menu(menu: PopupMenu, item: &CatalogItem, cx: &App) -> PopupMenu {
 }
 
 pub fn local_playlist_menu(menu: PopupMenu, id: &str, name: &str, cx: &App) -> PopupMenu {
-    let pinned = store(cx).read(cx).is_pinned("local", id);
+    let store = store(cx);
+    let store = store.read(cx);
+    let (pinned, can_upload) = (store.is_pinned("local", id), store.is_linked() && store.remote_id(id).is_none());
     let owned = (id.to_string(), name.to_string());
-    let (pin, rename, delete) = (owned.clone(), owned.clone(), owned);
-    menu.item(menu_item(I::Pin, if pinned { T::Unpin.s() } else { T::Pin.s() }, move |cx| {
+    let (pin, rename, delete) = (owned.clone(), owned.clone(), owned.clone());
+    menu.when(can_upload, |menu| {
+        menu.item(menu_item(I::Upload, T::UploadPlaylist.s(), move |cx| act(cx, |s, cx| s.upload_playlist(&owned.0, &owned.1, cx))))
+    })
+    .item(menu_item(I::Pin, if pinned { T::Unpin.s() } else { T::Pin.s() }, move |cx| {
         act(cx, |s, cx| s.toggle_pin("local", &pin.0, cx))
     }))
     .item(menu_item(I::Pencil, T::Rename.s(), move |cx| {
@@ -167,6 +172,57 @@ pub fn local_playlist_menu(menu: PopupMenu, id: &str, name: &str, cx: &App) -> P
     .item(menu_item(I::Trash, T::Delete.s(), move |cx| {
         act(cx, |_, cx| cx.emit(AppEvent::DeletePlaylist(delete.0.clone(), delete.1.clone())))
     }))
+}
+
+pub fn ask_sign_in(window: &mut Window, cx: &mut App) {
+    ask(T::SignIn, T::SignInRisk.s().into(), T::Continue, false, window, cx, |cx| act(cx, |s, cx| s.sign_in(cx)));
+}
+
+pub fn ask_sign_out(window: &mut Window, cx: &mut App) {
+    confirm(T::SignOut, T::SignOutAsk.s().into(), T::SignOut, window, cx, |cx| act(cx, |s, cx| s.sign_out(cx)));
+}
+
+/// Foto akun, atau gambar orang selama fotonya belum ada.
+pub fn avatar(url: Option<&str>, size: Pixels, cx: &mut App) -> Div {
+    let image = url.and_then(|url| covers::get(url, 120, cx));
+    let circle = div().size(size).flex_none().rounded(size / 2.).overflow_hidden().bg(cx.theme().muted).flex().items_center().justify_center();
+    match image {
+        Some(image) => circle.child(img(image).size_full().rounded(size / 2.).object_fit(ObjectFit::Cover)),
+        None => circle.child(Icon::new(I::User).with_size(size * 0.6).text_color(cx.theme().muted_foreground)),
+    }
+}
+
+/// Tombol masuk di kanan atas; setelah masuk menjadi foto akun dengan menu.
+pub fn account_button(icon_only: bool, cx: &mut App) -> AnyElement {
+    let store = store(cx);
+    let (profile, busy, ended) = {
+        let store = store.read(cx);
+        (store.account.profile.clone(), store.account.busy, store.session_ended())
+    };
+    let Some(profile) = profile.filter(|_| !ended) else {
+        let label = busy.unwrap_or(if ended { T::SignInAgain } else { T::SignInShort }).s();
+        let button = Button::new("account").small().icon(Icon::new(I::User)).disabled(busy.is_some()).on_click(|_, window, cx| ask_sign_in(window, cx));
+        return if icon_only { button.accessibility_label(label).tooltip(label) } else { button.label(label) }.into_any_element();
+    };
+    let label = T::SignedInAs.with(&profile.name);
+    Button::new("account")
+        .ghost()
+        .size(px(32.))
+        .p_0()
+        .rounded(px(16.))
+        .accessibility_label(label.clone())
+        .tooltip(label)
+        .child(avatar(profile.photo_url.as_deref(), px(28.), cx))
+        .dropdown_menu(move |menu, _, cx| {
+            let status = T::LastSync.with(store.read(cx).synced_ago());
+            menu.item(PopupMenuItem::label(profile.name.clone()))
+                .item(PopupMenuItem::label(status))
+                .separator()
+                .item(menu_item(I::RefreshCw, busy.unwrap_or(T::Sync).s(), |cx| act(cx, |s, cx| s.sync(cx))).disabled(busy.is_some()))
+                .item(menu_item(I::Settings, T::Settings.s(), |cx| navigate(Route::Settings, cx)))
+                .item(PopupMenuItem::new(T::SignOut.s()).icon(Icon::new(I::LogOut)).disabled(busy.is_some()).on_click(|_, window, cx| ask_sign_out(window, cx)))
+        })
+        .into_any_element()
 }
 
 /// Yang diseret saat mengurutkan antrean atau playlist.
@@ -482,11 +538,16 @@ pub fn ask_name(title: T, hint: T, initial: &str, ok: T, window: &mut Window, cx
 }
 
 pub fn confirm(title: T, text: String, ok: T, window: &mut Window, cx: &mut App, done: impl Fn(&mut App) + 'static) {
+    ask(title, text, ok, true, window, cx, done);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn ask(title: T, text: String, ok: T, danger: bool, window: &mut Window, cx: &mut App, done: impl Fn(&mut App) + 'static) {
     let run: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
         window.close_dialog(cx);
         done(cx);
     });
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.title(title.s()).w(px(420.)).child(v_flex().gap_2().child(text.clone()).child(dialog_buttons(ok, true, run.clone())))
+        dialog.title(title.s()).w(px(420.)).child(v_flex().gap_2().child(text.clone()).child(dialog_buttons(ok, danger, run.clone())))
     });
 }

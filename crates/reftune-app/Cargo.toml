@@ -28,7 +28,11 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 
 [build-dependencies]
 winresource = "0.1"
+
+[dev-dependencies]
+# Hanya untuk `examples/logo.rs`.
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+resvg = { version = "0.49", default-features = false }
 
 [features]
 # Mengendalikan jendela lewat stdin untuk pengujian: GPUI_KIT_DRIVER=stdin.

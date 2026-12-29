@@ -1,7 +1,7 @@
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, ORIGIN, REFERER};
 use reqwest::Client;
 use serde_json::json;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use tokio::sync::Mutex;
 
 pub const INNERTUBE_API_BASE: &str = "https://music.youtube.com/youtubei/v1";
@@ -17,6 +17,7 @@ pub struct InnerTubeClient {
     pub(crate) visitor: Arc<Mutex<Option<String>>>,
     /// Identitas pengunjung katalog. Tanpa ini halaman lanjutan playlist mengulang halaman pertama.
     pub(crate) catalog_visitor: Arc<OnceLock<String>>,
+    pub(crate) account: Arc<RwLock<Option<crate::account::Account>>>,
 }
 
 pub fn detect_system_region() -> (String, String) {
@@ -73,6 +74,7 @@ impl InnerTubeClient {
             origin: "https://music.youtube.com".to_string(),
             visitor: Arc::default(),
             catalog_visitor: Arc::default(),
+            account: Arc::default(),
         }
     }
 

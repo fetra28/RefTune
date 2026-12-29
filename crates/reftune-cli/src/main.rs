@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use reftune_core::{PlaybackState, Track};
-use reftune_innertube::{InnerTubeClient, LyricsService};
+use reftune_innertube::{InnerTubeClient, LibraryKind, LyricsService};
 use reftune_player::{Engine, EngineCommand, EngineEvent, EngineOptions};
 use reftune_storage::{CacheManager, Database, HistoryRepository, PlaylistRepository, TrackRepository};
 use std::io::{stdout, Write};
@@ -70,6 +70,26 @@ enum Commands {
     Library,
     /// List playlists
     Playlists,
+    /// Sign in to YouTube Music and keep the session, encrypted, in the data folder
+    #[cfg(windows)]
+    Login,
+    /// Check that the saved session still works; prints counts only
+    #[cfg(windows)]
+    Account,
+}
+
+#[cfg(windows)]
+fn account_file(data_dir: &Option<PathBuf>) -> PathBuf {
+    data_dir.clone().unwrap_or_else(Database::default_dir).join("account.bin")
+}
+
+#[cfg(windows)]
+async fn check_account(api: &InnerTubeClient) -> Result<()> {
+    api.profile().await?;
+    println!("Account: ok");
+    println!("Playlists: {}", api.library(LibraryKind::Playlists).await?.len());
+    println!("Liked songs: {}", api.account_playlist("LM").await?.tracks.len());
+    Ok(())
 }
 
 #[tokio::main]
@@ -98,6 +118,26 @@ async fn main() -> Result<()> {
     let history_repo = HistoryRepository::new(&db);
 
     match cli.command {
+        #[cfg(windows)]
+        Commands::Login => {
+            let Some(cookies) = tokio::task::spawn_blocking(reftune_os::sign_in).await?? else {
+                println!("Sign-in was cancelled.");
+                return Ok(());
+            };
+            innertube.set_account(Some(&cookies))?;
+            reftune_os::save_secret(&account_file(&cli.data_dir), &cookies)?;
+            println!("Signed in.");
+            check_account(&innertube).await?;
+        }
+        #[cfg(windows)]
+        Commands::Account => {
+            let Some(cookies) = reftune_os::load_secret(&account_file(&cli.data_dir)) else {
+                println!("Not signed in.");
+                return Ok(());
+            };
+            innertube.set_account(Some(&cookies))?;
+            check_account(&innertube).await?;
+        }
         Commands::Search { query } => {
             println!("🔍 Searching YouTube Music for: \"{}\"...", query);
             let tracks = innertube.search_songs(&query).await?;

@@ -9,6 +9,7 @@ reftune-core.workspace = true
 reftune-innertube.workspace = true
 reftune-player.workspace = true
 reftune-storage.workspace = true
+reftune-os.workspace = true
 tokio.workspace = true
 clap.workspace = true
 tracing.workspace = true
