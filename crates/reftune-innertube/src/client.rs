@@ -84,6 +84,12 @@ impl InnerTubeClient {
         self
     }
 
+    /// Melanjutkan sebagai pengunjung yang sama seperti terakhir kali.
+    pub fn with_visitor(mut self, visitor: Option<String>) -> Self {
+        self.visitor = Arc::new(Mutex::new(visitor));
+        self
+    }
+
     pub fn http(&self) -> &Client {
         &self.http
     }

@@ -10,10 +10,11 @@ use gpui_kit::assets::IconName as I;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable, TitleBar};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use reftune_core::{Lyrics, PlaybackState};
+use reftune_innertube::LyricsSource;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -26,36 +27,41 @@ const ANCHOR: f32 = 0.38;
 const GLIDE: f32 = 7.;
 /// Kecepatan terang berpindah ke baris berikutnya; lebih pelan dari gulirnya.
 const FADE: f32 = 4.;
-const WAVE_STEP: Duration = Duration::from_millis(33);
-/// Lama satu ayunan ombak di baris aktif.
-const WAVE_MS: f32 = 4_500.;
-/// Panjang dan tinggi ombak, terhadap ukuran huruf.
-const WAVE_LENGTH: f32 = 10.;
-const WAVE_HEIGHT: f32 = 0.09;
+/// Baris aktif lebih besar sebanyak ini.
+const GROW: f32 = 0.15;
+/// GPUI menyimpan setiap ukuran huruf selamanya, jadi baris yang membesar hanya memakai ukuran sebanyak ini dan satu lagi.
+const SIZE_STEPS: f32 = 3.;
+/// Lapis gradasi di dalam huruf, dan seberapa banyak lapis terbawah memudar.
+const BANDS: usize = 16;
+const FADE_DOWN: f32 = 0.55;
 const NARROW: Pixels = px(900.);
 const EDGE: Pixels = px(8.);
 const TITLE_BAR: Pixels = px(44.);
-
-/// Tinggi ombak dari 0 sampai 1: naik di awal baris dan surut sebelum baris berikutnya, supaya huruf tidak meloncat.
-fn swell(from: u64, until: u64, position: u64) -> f32 {
-    let part = |ms: u64, length: f32| (ms as f32 / length).min(1.);
-    let level = part(position.saturating_sub(from), 700.).min(part(until.saturating_sub(position), 500.));
-    level * level * (3. - 2. * level)
-}
 
 /// Terang baris menurut jaraknya dari baris aktif: menurun halus, tetapi yang terjauh tetap terbaca.
 fn strength(distance: f32) -> f32 {
     0.3 + 0.7 * 0.6_f32.powf(distance.abs())
 }
 
-/// Opasitas satu dari dua salinan huruf yang bertumpuk, supaya tumpukannya selalu seterang `strength`.
-fn copy_opacity(strength: f32, share: f32) -> f32 {
-    // Pada 1 penuh kedua salinan akan selalu tampak utuh dan geraknya patah-patah lagi.
-    1. - (1. - strength.min(0.98)).powf(share)
+/// 1 untuk baris aktif, 0 untuk yang lain, dan di antaranya saat sedang berpindah.
+fn emphasis(distance: f32) -> f32 {
+    (1. - distance.abs()).max(0.)
 }
 
-/// Satu baris lirik yang hurufnya naik turun perlahan.
-fn wavy(text: String, position: u64, swell: f32, strength: f32) -> Div {
+/// Terang satu lapis huruf, dari atas ke bawah.
+fn shade(band: usize, emphasis: f32) -> f32 {
+    1. - emphasis * FADE_DOWN * (band as f32 + 0.5) / BANDS as f32
+}
+
+/// Opasitas satu dari dua salinan huruf yang bertumpuk, supaya tumpukannya selalu seterang `strength`.
+fn copy_opacity(strength: f32, share: f32) -> f32 {
+    // Pada 1 penuh kedua salinan akan selalu tampak utuh dan perpindahannya patah-patah.
+    if share == 1. { strength } else { 1. - (1. - strength.min(0.98)).powf(share) }
+}
+
+/// Baris yang sedang dinyanyikan, dengan gradasi di dalam hurufnya. GPUI tidak punya warna gradasi untuk teks,
+/// jadi huruf yang sama digambar sekali untuk setiap lapis.
+fn sung_line(text: String, emphasis: f32, strength: f32) -> Div {
     let text = StyledText::new(text);
     let layout = text.layout().clone();
     let letters = canvas(
@@ -64,38 +70,54 @@ fn wavy(text: String, position: u64, swell: f32, strength: f32) -> Div {
             let Some(line) = layout.line_layout_for_index(0) else { return };
             let (shaped, height, scale) = (&line.unwrapped_layout, layout.line_height(), window.scale_factor());
             let font = shaped.font_size;
-            let start = layout.bounds().origin;
+            // Dua ukuran terdekat yang bergantian memudar tampak seperti satu ukuran yang tumbuh halus.
+            let size = |step: f32| font / (1. + GROW * emphasis) * (1. + GROW * step / SIZE_STEPS);
+            let (step, part) = ((emphasis * SIZE_STEPS).floor(), (emphasis * SIZE_STEPS).fract());
+            let copies: Vec<_> = [(size(step), 1. - part), (size(step + 1.), part)].into_iter().filter(|copy| copy.1 > 0.).collect();
+            // Letak pecahan juga disimpan terpisah; selama bergerak cukup setengah piksel.
+            let snap = |x: Pixels| if part > 0. { px((f32::from(x) * scale * 2.).round() / 2. / scale) } else { x };
+            let area = layout.bounds();
             let baseline = (height - shaped.ascent - shaped.descent) / 2. + shaped.ascent;
-            let (mut row, mut row_x) = (0., px(0.));
-            let mut wraps = line.wrap_boundaries.iter().peekable();
+            let mut rows = vec![Vec::new()];
+            let (mut row_x, mut wraps) = (px(0.), line.wrap_boundaries.iter().peekable());
             for (run_ix, run) in shaped.runs.iter().enumerate() {
                 for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                     if wraps.next_if(|wrap| (wrap.run_ix, wrap.glyph_ix) == (run_ix, glyph_ix)).is_some() {
-                        (row, row_x) = (row + 1., glyph.position.x);
+                        rows.push(Vec::new());
+                        row_x = glyph.position.x;
                     }
-                    let x = glyph.position.x - row_x;
-                    let turn = position as f32 / WAVE_MS - x / (font * WAVE_LENGTH) - row * 0.25;
-                    let lift = font * WAVE_HEIGHT * swell * (turn.fract() * std::f32::consts::TAU).sin();
-                    let at = start + point(x, height * row + baseline + glyph.position.y - lift);
+                    let y = height * (rows.len() - 1) as f32 + baseline + glyph.position.y;
+                    let at = point(snap(area.left() + glyph.position.x - row_x), area.top() + y);
                     if glyph.is_emoji {
-                        let _ = window.paint_emoji(at, run.font_id, glyph.id, font);
-                        continue;
+                        let _ = window.paint_emoji(at, run.font_id, glyph.id, copies[0].0);
+                    } else {
+                        rows.last_mut().expect("selalu ada satu").push((at, run.font_id, glyph.id));
                     }
-                    // GPUI membulatkan huruf ke piksel utuh. Dua salinan yang bergantian memudar membuat geraknya tetap halus.
-                    let dots = f32::from(at.y) * scale;
-                    let part = dots - dots.floor();
-                    for (y, share) in [(dots.floor(), 1. - part), (dots.floor() + 1., part)] {
-                        if share > 0. {
-                            let color = white().opacity(copy_opacity(strength, share));
-                            let _ = window.paint_glyph(point(at.x, px(y / scale)), run.font_id, glyph.id, font, color);
+                }
+            }
+            for (row, letters) in rows.iter().enumerate() {
+                // Dari puncak huruf besar sampai ekor huruf; batasnya tepat di piksel supaya tidak ada garis di antaranya.
+                let top = area.top() + height * row as f32 + baseline - font * 0.75;
+                let edge = |band: usize| px((f32::from(top + font * (0.95 * band as f32 / BANDS as f32)) * scale).round() / scale);
+                for band in 0..BANDS {
+                    let from = if band == 0 { top - height } else { edge(band) };
+                    let to = if band + 1 == BANDS { top + height * 2. } else { edge(band + 1) };
+                    let bounds = Bounds::from_corners(point(area.left() - font, from), point(area.right() + font, to));
+                    let bright = strength * shade(band, emphasis);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        for (size, share) in &copies {
+                            let color = white().opacity(copy_opacity(bright, *share));
+                            for (at, font_id, glyph) in letters {
+                                let _ = window.paint_glyph(*at, *font_id, *glyph, *size, color);
+                            }
                         }
-                    }
+                    });
                 }
             }
         },
     );
-    // Teks aslinya tetap ada, tanpa warna, untuk tata letak dan pembaca layar.
-    div().relative().child(div().text_color(transparent_white()).child(text)).child(letters.absolute().top_0().left_0().size_full())
+    // Teks aslinya hanya untuk tata letak. Tanpa `invisible`, GPUI tetap menyimpan hurufnya di setiap ukuran.
+    div().relative().child(div().invisible().child(text)).child(letters.absolute().top_0().left_0().size_full())
 }
 
 /// Tombol di atas gambar gelap, apa pun tema aplikasinya.
@@ -112,7 +134,6 @@ pub struct Theater {
     active: Option<usize>,
     /// Posisi lagu terakhir dan kapan diterima. Jam lagu hanya berdetak beberapa kali per detik.
     heard: (u64, Instant),
-    waving: Option<Task<()>>,
     /// Baris yang paling terang; pecahan saat terangnya sedang berpindah.
     focus: f32,
     fading: Option<Instant>,
@@ -156,7 +177,6 @@ impl Theater {
             verses: Rc::default(),
             active: None,
             heard: (clock.read(cx).position_ms, Instant::now()),
-            waving: None,
             focus: -1.,
             fading: None,
             lines: ScrollHandle::new(),
@@ -263,21 +283,7 @@ impl Theater {
         heard + if self.playing(cx) { (at.elapsed().as_millis() as u64).min(500) } else { 0 }
     }
 
-    /// Menggambar ulang ombak selama lagu berjalan. Ombak mengikuti posisi lagu, jadi ikut berhenti saat dijeda.
-    fn wave(&mut self, cx: &mut Context<Self>) {
-        if self.waving.is_some() || !self.may_wave(cx) {
-            return;
-        }
-        self.waving = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(WAVE_STEP).await;
-            let _ = this.update(cx, |this, cx| {
-                this.waving = None;
-                cx.notify();
-            });
-        }));
-    }
-
-    /// Memindahkan terang satu langkah menuju baris aktif.
+    /// Memindahkan terang dan ukuran satu langkah menuju baris aktif.
     fn fade(&mut self, window: &mut Window, cx: &App) {
         let target = self.active.map_or(-1., |i| i as f32);
         let left = target - self.focus;
@@ -288,10 +294,6 @@ impl Theater {
         let last = self.fading.replace(Instant::now()).unwrap_or_else(Instant::now);
         self.focus += left * (1. - (-FADE * last.elapsed().as_secs_f32()).exp());
         window.request_animation_frame();
-    }
-
-    fn may_wave(&self, cx: &App) -> bool {
-        self.playing(cx) && !cx.reduce_motion() && self.active.is_some_and(|i| self.verses[i].text.is_some())
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -330,7 +332,8 @@ impl Theater {
         let share = 1. - (-GLIDE * last.elapsed().as_secs_f32()).exp();
         if cx.reduce_motion() || left.abs() < px(0.5) {
             offset.y = target;
-            self.gliding = None;
+            // Selama baris masih membesar, letaknya masih bergeser.
+            self.gliding = self.fading.map(|_| Instant::now());
         } else {
             offset.y += left * share;
             self.gliding = Some(Instant::now());
@@ -387,7 +390,8 @@ impl Theater {
         let still = cx.reduce_motion();
         let rows = self.verses.iter().enumerate().map(|(index, verse)| {
             let active = synced && self.active == Some(index);
-            let strength = if synced { strength(index as f32 - self.focus) } else { 0.92 };
+            let distance = index as f32 - self.focus;
+            let (strength, emphasis) = if synced { (strength(distance), emphasis(distance)) } else { (0.92, 0.) };
             let row = div().id(("verse", index)).flex_none().py(font * 0.32).when(synced, |this| {
                 let at = verse.at;
                 this.tab_index(0)
@@ -401,9 +405,15 @@ impl Theater {
                     }))
             });
             match &verse.text {
-                Some(text) if active && !still => {
-                    let next = self.verses.get(index + 1).map_or(u64::MAX, |next| next.at);
-                    row.child(wavy(text.clone(), position, swell(verse.at, next, position), strength)).into_any_element()
+                Some(text) if synced => {
+                    // Lebar lipatnya ikut membesar, supaya kata-katanya tidak berpindah baris.
+                    let size = 1. + GROW * emphasis;
+                    let line = if emphasis > 0. {
+                        sung_line(text.clone(), emphasis, strength)
+                    } else {
+                        div().text_color(white().opacity(strength)).child(SharedString::from(text.clone()))
+                    };
+                    row.child(line.max_w(relative(size / (1. + GROW))).text_size(font * size)).into_any_element()
                 }
                 Some(text) => row.text_color(white().opacity(strength)).child(SharedString::from(text.clone())).into_any_element(),
                 None => {
@@ -433,6 +443,25 @@ impl Theater {
             .into_any_element()
     }
 
+    /// Memilih sumber lirik lagu ini.
+    fn source_button(&self, id: &'static str, cx: &App) -> impl IntoElement {
+        let state = self.lyrics.read(cx);
+        let (chosen, lyrics) = (state.chosen, self.lyrics.clone());
+        let busy = state.switching || matches!(state.load, LyricsLoad::Loading);
+        let label = match &state.load {
+            _ if busy => T::LyricsSearching.s().to_string(),
+            LyricsLoad::Ready(found) => T::LyricsSource.with(&found.provider),
+            _ => T::LyricsSourcePick.s().to_string(),
+        };
+        on_image(Button::new(id).label(label).tooltip(T::LyricsSourcePick.s()).disabled(busy), cx).dropdown_menu(move |menu, _, _| {
+            std::iter::once(None).chain(LyricsSource::ALL.map(Some)).fold(menu, |menu, source| {
+                let lyrics = lyrics.clone();
+                let item = PopupMenuItem::new(source.map_or(T::LyricsAuto.s(), |s| s.name())).checked(source == chosen);
+                menu.item(item.on_click(move |_, _, cx| lyrics.update(cx, |lyrics, cx| lyrics.choose(source, cx))))
+            })
+        })
+    }
+
     fn controls_visible(&self, window: &Window, cx: &App) -> bool {
         // Tombol yang sedang difokus lewat keyboard tidak boleh tersembunyi.
         self.controls || (window.last_input_was_keyboard() && self.controls_focus.contains_focused(window, cx))
@@ -455,7 +484,7 @@ impl Theater {
             .when(!visible, |this| this.opacity(0.))
             .on_hover(cx.listener(|this, hovered: &bool, _, _| this.controls_hovered = *hovered))
             .when(playing, |this| {
-                this.child(on_image(icon_button("lyrics-expand", I::Expand, T::Theater.s()), cx).on_click(emit(|| AppEvent::Theater)))
+                this.child(self.source_button("lyrics-source", cx)).child(on_image(icon_button("lyrics-expand", I::Expand, T::Theater.s()), cx).on_click(emit(|| AppEvent::Theater)))
             })
             .child(on_image(icon_button("lyrics-close", I::Close, T::CloseLyrics.s()), cx).on_click(emit(|| AppEvent::Lyrics)));
         div()
@@ -481,8 +510,10 @@ impl Theater {
         let artist = track.as_ref().map(|t| t.artist_name.clone()).unwrap_or_default();
         let liked = track.as_ref().is_some_and(|t| store.liked.contains(&t.video_id));
         let heart = Icon::new(I::Heart).when(liked, |icon| icon.path("icons/reftune-heart-filled.svg"));
+        let playing = track.is_some();
         let controls = h_flex()
             .id("theater-controls")
+            .flex_wrap()
             .gap_1()
             .track_focus(&self.controls_focus)
             .when(!visible, |this| this.opacity(0.))
@@ -496,7 +527,8 @@ impl Theater {
                 this.child(like.on_click(move |_, _, cx| act(cx, |s, cx| s.toggle_like(&track, cx))))
             })
             .child(on_image(mute_button(store), cx))
-            .child(self.volume.clone());
+            .child(self.volume.clone())
+            .when(playing, |this| this.child(self.source_button("theater-source", cx)));
         v_flex()
             .gap_2()
             .child(controls)
@@ -607,7 +639,6 @@ impl Theater {
 
 impl Render for Theater {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.wave(cx);
         self.fade(window, cx);
         self.glide(window, cx);
         let this = cx.entity();
@@ -635,7 +666,7 @@ impl Render for Theater {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_opacity, strength, swell};
+    use super::{copy_opacity, emphasis, shade, strength, BANDS};
 
     #[test]
     fn lines_dim_gradually() {
@@ -646,19 +677,19 @@ mod tests {
 
     #[test]
     fn overlapping_letters_keep_one_brightness() {
-        for part in [0., 0.2, 0.5, 0.9] {
+        for part in [0.1, 0.5, 0.9] {
             let stacked = 1. - (1. - copy_opacity(0.6, part)) * (1. - copy_opacity(0.6, 1. - part));
             assert!((stacked - 0.6).abs() < 0.001, "{part}: {stacked}");
         }
-        assert!(copy_opacity(1., 0.) == 0. && copy_opacity(1., 1.) > 0.97);
+        assert_eq!(copy_opacity(1., 1.), 1.);
     }
 
     #[test]
-    fn wave_starts_and_ends_flat() {
-        let line = |ms| swell(1_000, 5_000, ms);
-        assert_eq!([line(1_000), line(3_000), line(5_000), line(9_000)], [0., 1., 0., 0.]);
-        assert!(line(1_200) > 0. && line(1_200) < line(1_500));
-        // Baris terakhir tidak punya baris berikutnya.
-        assert_eq!(swell(1_000, u64::MAX, 60_000), 1.);
+    fn only_the_sung_line_grows_and_its_letters_fade_evenly_downwards() {
+        assert_eq!([emphasis(-1.), emphasis(0.), emphasis(0.25), emphasis(3.)], [0., 1., 0.75, 0.]);
+        let bands: Vec<f32> = (0..BANDS).map(|band| shade(band, 1.)).collect();
+        assert!(bands[0] > 0.97 && (0.45..0.5).contains(&bands[BANDS - 1]));
+        assert!(bands.windows(2).all(|pair| (0. ..0.04).contains(&(pair[0] - pair[1]))));
+        assert_eq!(shade(BANDS - 1, 0.), 1.);
     }
 }

@@ -19,6 +19,7 @@ mod startup;
 mod store;
 mod theater;
 mod theme;
+mod update;
 mod widgets;
 mod windows;
 

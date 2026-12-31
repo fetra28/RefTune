@@ -11,7 +11,7 @@ pub enum CoreError {
     #[error("Extraction error: {0}")]
     Extraction(String),
 
-    /// YouTube meminta verifikasi. Jangan dicoba ulang otomatis.
+    /// YouTube meminta verifikasi. Hanya dicoba ulang setelah jeda, dan tidak berkali-kali.
     #[error("YouTube asks for bot verification: {0}")]
     BotCheck(String),
 

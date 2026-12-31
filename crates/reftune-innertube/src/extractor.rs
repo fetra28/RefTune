@@ -19,6 +19,11 @@ impl InnerTubeClient {
         }
     }
 
+    /// Identitas pengunjung yang sedang dipakai, untuk dipakai lagi saat aplikasi dibuka berikutnya.
+    pub async fn visitor(&self) -> Option<String> {
+        self.visitor.lock().await.clone()
+    }
+
     async fn request_player(&self, video_id: &str) -> Result<StreamInfo> {
         let visitor = {
             let mut saved = self.visitor.lock().await;

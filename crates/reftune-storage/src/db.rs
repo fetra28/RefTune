@@ -207,6 +207,7 @@ impl Database {
             "#
         )
         .map_err(|e| CoreError::Storage(format!("Failed to execute schema migrations: {}", e)))?;
+        remember_lyrics_choice(&mut conn).map_err(|e| CoreError::Storage(format!("Failed to upgrade the lyrics: {}", e)))?;
         link_to_account(&mut conn).map_err(|e| CoreError::Storage(format!("Failed to upgrade the library: {}", e)))?;
 
         // Seed system playlists (e.g. Liked Songs)
@@ -224,6 +225,20 @@ impl Database {
 
         Ok(())
     }
+}
+
+/// Sumber lirik pilihan pengguna. Sumber baru ditambahkan bersamaan, jadi lagu tanpa lirik bertimestamp dicari lagi sekali.
+fn remember_lyrics_choice(conn: &mut Connection) -> rusqlite::Result<()> {
+    let done: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('lyrics_cache') WHERE name = 'chosen')", [], |r| r.get(0))?;
+    if done {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE lyrics_cache ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0;
+         UPDATE lyrics_cache SET fetched_at = 0;",
+    )?;
+    tx.commit()
 }
 
 /// Versi 2: kaitan dengan akun YouTube Music.

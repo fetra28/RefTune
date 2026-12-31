@@ -6836,7 +6836,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -6849,6 +6849,7 @@ dependencies = [
  "reftune-storage",
  "reqwest",
  "resvg",
+ "ring",
  "serde",
  "serde_json",
  "tokio",
@@ -6859,7 +6860,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6876,7 +6877,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -6884,7 +6885,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-innertube"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "reftune-core",
  "regex",
@@ -6899,7 +6900,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-login"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "tao",
  "winresource",
@@ -6908,7 +6909,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-os"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "discord-rich-presence",
  "reftune-core",
@@ -6921,7 +6922,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-player"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
@@ -6934,7 +6935,7 @@ dependencies = [
 
 [[package]]
 name = "reftune-storage"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "directories",
  "parking_lot",

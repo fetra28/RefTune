@@ -9,4 +9,4 @@ pub mod spotify;
 pub use account::{AccountPlaylist, AccountTrack, LibraryKind, PlaylistEdit, Profile};
 pub use client::InnerTubeClient;
 pub use extractor::STREAM_USER_AGENT;
-pub use lyrics::LyricsService;
+pub use lyrics::{LyricsService, LyricsSource};

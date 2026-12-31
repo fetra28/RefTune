@@ -178,7 +178,7 @@ async fn main() -> Result<()> {
             let vid = track.video_id.clone();
             tokio::spawn(async move {
                 if let Ok(lyrics) = lyrics_service
-                    .get_lyrics(&vid, &track_title, &artist_name, dur_ms)
+                    .get_lyrics(&vid, &track_title, &artist_name, dur_ms, None)
                     .await
                 {
                     println!(
@@ -291,7 +291,7 @@ async fn main() -> Result<()> {
         }
         Commands::Lyrics { title, artist } => {
             println!("🔍 Fetching lyrics for \"{}\" by \"{}\"...", title, artist);
-            match lyrics_service.get_lyrics("", &title, &artist, 180000).await {
+            match lyrics_service.get_lyrics("", &title, &artist, 180000, None).await {
                 Ok(lyrics) => {
                     println!("\nLyrics (Provider: {}, Synced: {}):", lyrics.provider, lyrics.is_synced);
                     println!("{:-<50}", "");
@@ -379,6 +379,8 @@ fn describe(event: &EngineEvent) -> String {
             format!("✓ {} (heard {}{})", track.title, clock(heard_ms / 1000), end)
         }
         EngineEvent::Retrying { track, reason } => format!("↻ {}: {}", track.title, reason),
+        EngineEvent::BotCheck { retry_secs: Some(secs) } => format!("🤖 YouTube asks for bot verification, trying again in {secs} s"),
+        EngineEvent::BotCheck { retry_secs: None } => "🤖 YouTube still asks for bot verification".to_string(),
         EngineEvent::Skipped { track, reason } => format!("⏭ {}: {}", track.title, reason),
         EngineEvent::Stopped { reason: Some(reason) } => format!("⏹ {}", reason),
         EngineEvent::Stopped { reason: None } => "⏹ Queue finished".to_string(),
@@ -423,6 +425,7 @@ async fn soak(engine: Engine, seed: &str, count: usize, listen: Option<u64>) -> 
                     EngineEvent::TrackFinished { .. } => {}
                     EngineEvent::Retrying { .. } => retries += 1,
                     EngineEvent::Skipped { .. } => skipped += 1,
+                    EngineEvent::BotCheck { .. } => break Some("YouTube asks for bot verification".to_string()),
                     EngineEvent::Stopped { reason } => break Some(reason.unwrap_or_else(|| "queue ran out".to_string())),
                 }
             }

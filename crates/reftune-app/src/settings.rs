@@ -293,6 +293,16 @@ impl Render for SettingsView {
             setting(T::Version, T::AboutText.s(), div().child(env!("CARGO_PKG_VERSION")).into_any_element()),
             setting(T::Data, T::PrivacyText.s(), div().into_any_element()),
         ];
+        if store.update.available() {
+            let button = match update_button(false, cx) {
+                Some(install) => install,
+                None => button("check-update", if store.update.busy { T::GettingUpdate } else { T::CheckUpdate })
+                    .disabled(store.update.busy)
+                    .on_click(|_, _, cx| act(cx, |s, cx| s.check_update(true, cx))),
+            };
+            let control = h_flex().gap_3().child(button).child(toggle("auto-update", T::Updates, prefs.auto_update, Store::set_auto_update));
+            about.insert(1, setting(T::Updates, T::UpdatesHelp.s(), control.into_any_element()));
+        }
         if let Some(log) = crate::startup::log_path() {
             let open = button("open-log", T::OpenFolder).on_click(move |_, _, cx| cx.reveal_path(log));
             about.push(setting(T::Log, T::LogHelp.s(), open.into_any_element()));

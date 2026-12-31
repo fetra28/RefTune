@@ -3,6 +3,7 @@ use crate::account::{Account, PlaylistChange};
 use crate::i18n::{self, T};
 use crate::route::{saved_item, track_link, Route};
 use crate::theme::{self, Preset};
+use crate::update::Update;
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global};
 use reftune_core::{CatalogItem, PlaybackState, Playlist, RepeatMode, Track};
 use reftune_innertube::{InnerTubeClient, LyricsService};
@@ -72,6 +73,7 @@ pub struct Prefs {
     pub presets: BTreeMap<String, [f32; 10]>,
     pub close_to_tray: bool,
     pub discord: bool,
+    pub auto_update: bool,
     pub reduce_motion: bool,
     pub sidebar_collapsed: bool,
     pub cache_gb: u64,
@@ -105,6 +107,7 @@ impl Prefs {
             presets: serde_json::from_str(&json("equalizer_presets")).unwrap_or_default(),
             close_to_tray: on("close_to_tray", false),
             discord: on("discord", false),
+            auto_update: on("auto_update", true),
             reduce_motion: on("reduce_motion", false),
             sidebar_collapsed: on("sidebar_collapsed", false),
             cache_gb: read("cache_limit_gb").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_CACHE_GB),
@@ -128,6 +131,7 @@ pub struct Store {
     pub playlists: Vec<Playlist>,
     pub saved: Vec<SavedItem>,
     pub account: Account,
+    pub update: Update,
     /// Naik setiap kali isi koleksi berubah, supaya halaman lokal memuat ulang.
     pub revision: u64,
     pub prefs: Prefs,
@@ -184,6 +188,7 @@ pub fn init(services: Services, engine: Engine, prefs: Prefs, cx: &mut App) -> E
         .detach();
         let mut store = Store {
             account: Account::restore(&services),
+            update: Update::new(&services.dir),
             services,
             engine: Some(engine),
             clock,
@@ -213,6 +218,7 @@ pub fn init(services: Services, engine: Engine, prefs: Prefs, cx: &mut App) -> E
         store.services.cache.set_max_size(store.prefs.cache_gb << 30);
         store.library_changed(cx);
         store.sync_if_old(cx);
+        Store::watch_updates(cx);
         store
     });
     cx.set_global(GlobalStore(store.clone()));
@@ -239,7 +245,7 @@ impl Store {
         }
     }
 
-    fn set_on(&self, key: &str, value: bool) {
+    pub(crate) fn set_on(&self, key: &str, value: bool) {
         self.set(key, if value { "1" } else { "0" });
     }
 
@@ -313,6 +319,8 @@ impl Store {
         match event {
             EngineEvent::Skipped { track, reason } => self.fail(format!("{}: {reason}", T::SongSkipped.with(&track.title)), cx),
             EngineEvent::Stopped { reason: Some(reason) } => self.fail(format!("{}: {reason}", T::PlaybackStopped.s()), cx),
+            EngineEvent::BotCheck { retry_secs: Some(secs) } => self.fail(T::BotCheckWait.with(secs), cx),
+            EngineEvent::BotCheck { retry_secs: None } => self.fail(T::BotCheckStopped.s(), cx),
             EngineEvent::TrackFinished { .. } => {
                 self.revision += 1;
                 cx.notify();
@@ -698,8 +706,10 @@ impl Store {
                         // Permintaan berikutnya pasti ditolak juga.
                         if matches!(e, reftune_core::CoreError::BotCheck(_)) {
                             store.downloads.clear();
+                            store.fail(T::DownloadFailed.with(T::BotCheckDownload.s()), cx);
+                        } else {
+                            store.fail(T::DownloadFailed.with(format!("{title}: {e}")), cx);
                         }
-                        store.fail(T::DownloadFailed.with(format!("{title}: {e}")), cx);
                     }
                     Err(e) => store.fail(T::DownloadFailed.with(e), cx),
                 }

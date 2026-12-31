@@ -348,7 +348,9 @@ fn parse_home(json: &Value) -> HomeFeed {
             })
             .collect();
         let title = text(&shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]);
-        (!items.is_empty()).then_some(Shelf { title, items })
+        // Rak tidak punya penanda tetap, jadi judulnya yang dikenali, dalam dua bahasa yang diminta RefTune.
+        let listen_again = ["listen again", "dengarkan lagi", "dengarkan kembali", "putar lagi"].contains(&title.trim().to_lowercase().as_str());
+        (!items.is_empty()).then_some(Shelf { title, listen_again, items })
     });
     HomeFeed { moods: moods.collect(), shelves: shelves.collect() }
 }
@@ -590,10 +592,12 @@ pub(crate) mod tests {
             {"chipCloudChipRenderer": {"text": {"runs": [{"text": "Fokus"}]}, "navigationEndpoint": {"browseEndpoint": {"params": "p"}}}},
             shelf("Mix", vec![song("a", "ATV", "A", vec![run("X", "ARTIST")], "")]),
             shelf("Playlist", vec![playlist]),
-            shelf("Kosong", vec![])
+            shelf("Kosong", vec![]),
+            shelf("Dengarkan lagi", vec![song("b", "ATV", "B", vec![run("X", "ARTIST")], "")])
         ]));
         assert_eq!((feed.moods[0].title.as_str(), feed.moods[0].params.as_str()), ("Fokus", "p"));
-        assert_eq!(feed.shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Mix", "Playlist"]);
+        assert_eq!(feed.shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Mix", "Playlist", "Dengarkan lagi"]);
+        assert_eq!(feed.shelves.iter().map(|s| s.listen_again).collect::<Vec<_>>(), [false, false, true]);
         assert!(matches!(&feed.shelves[1].items[0], CatalogItem::Playlist(p) if p.title == "Rock"));
     }
 

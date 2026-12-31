@@ -7,5 +7,5 @@ pub use cache::CacheManager;
 pub use db::Database;
 pub use sync::{RemoteTrack, SyncRepository};
 pub use repo::{
-    CacheRepository, HistoryRepository, ImportRepository, ListeningStats, LyricsRepository, PlaylistRepository, SavedItem, SavedRepository, TrackRepository,
+    CacheRepository, HistoryRepository, ImportRepository, ListeningStats, LyricsRepository, PlaylistRepository, SavedItem, SavedLyrics, SavedRepository, TrackRepository,
 };

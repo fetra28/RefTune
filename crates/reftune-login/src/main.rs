@@ -25,18 +25,22 @@ fn login() -> Result<(), Box<dyn std::error::Error>> {
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::platform::windows::IconExtWindows;
     use tao::window::{Icon, WindowBuilder};
-    use wry::{PageLoadEvent, WebContext, WebViewBuilder};
+    use wry::{PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
     const MUSIC: &str = "https://music.youtube.com/";
     const LOGIN: &str = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 
     let events = EventLoopBuilder::<(PageLoadEvent, String)>::with_user_event().build();
     let window = WindowBuilder::new().with_title("RefTune").with_inner_size(LogicalSize::new(520., 720.)).with_window_icon(Icon::from_resource(1, None).ok()).build(&events)?;
+    // Sesi yang terikat perangkat hanya dapat diperbarui browser ini, jadi habis beberapa jam setelah jendelanya ditutup.
+    // Tiga fitur pertama dimatikan bawaan wry, yang tergantikan oleh opsi ini.
+    const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,DeviceBoundSessions,EnableBoundSessionCredentials";
     // Mode incognito: sesi Google hanya hidup selama jendela ini, tidak tersimpan di disk.
     let mut context = WebContext::new(Some(std::env::temp_dir().join("reftune-login")));
     let pages = events.create_proxy();
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_incognito(true)
+        .with_additional_browser_args(BROWSER_ARGS)
         .with_url(LOGIN)
         .with_on_page_load_handler(move |event, url| {
             let _ = pages.send_event((event, url));

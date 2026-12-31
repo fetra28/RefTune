@@ -46,6 +46,7 @@ It has no server of its own and no telemetry.
 
 - Synced lyrics that scroll with the song
 - A lyrics page, or a full-window player with the cover
+- Several sources, and you can pick another one for a song
 - Click a line to jump to it
 - Saved on your computer after the first time
 
@@ -109,7 +110,7 @@ The installer is not code-signed, so Windows SmartScreen may warn you. To check 
 Get-FileHash .\RefTune-*-windows-x64-setup.exe
 ```
 
-There are no automatic updates yet. Install a newer version over the old one; your library is kept.
+From version 1.0.0 or older, install a newer version over the old one; your library is kept. Later versions update themselves: RefTune downloads the update and shows **Install version …** at the top right. It only accepts installers signed with a key that is not kept on GitHub.
 
 ---
 
@@ -134,8 +135,9 @@ RefTune contacts these services, and only for this:
 | Service | When | What it receives |
 |---|---|---|
 | YouTube | Always | What you search for, open and play |
-| LRCLIB and lyrics.ovh | When lyrics are looked up | The song's title and artist; LRCLIB also gets its length |
+| LRCLIB, lrcmux and lyrics.ovh | When lyrics are looked up. The last two only if LRCLIB has no synced lyrics, or if you choose them | The song's title and artist; LRCLIB and lrcmux also get its length |
 | Spotify | When you import a playlist | The playlist link |
+| GitHub | When RefTune starts and once a day, unless you turn off automatic updates in Settings | Nothing about you or your music; it sees your internet address |
 | Discord, on your computer | If you turn it on in Settings | Title, artist, cover and link of the current song, shown on your profile |
 
 If you sign in, you type your password on Google's own page, and RefTune does not read or store it. The session is stored in `account.bin`, encrypted for your Windows user. It is only sent to YouTube Music.
@@ -165,6 +167,8 @@ cargo run -p reftune-app         # the app
 To keep a development library apart from your own, run `cargo run -p reftune-app -- --data-dir <folder>`.
 
 To build the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and `cargo install cargo-about --features cli`, then run `bash scripts/buat-installer.sh`.
+
+A release is only offered as an update once it is signed. Before publishing the draft that CI makes, run `bash scripts/tanda-tangan.sh <version>` on the computer that has the signing key. A fork needs its own key in `installer/update-key.der` and its own address in `crates/reftune-app/src/update.rs`.
 
 ---
 

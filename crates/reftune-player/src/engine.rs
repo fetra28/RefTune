@@ -24,6 +24,14 @@ const MAX_NETWORK_ATTEMPTS: u32 = 12;
 const MAX_PLAYBACK_ATTEMPTS: u32 = 5;
 const MAX_CONSECUTIVE_SKIPS: u32 = 5;
 const MIN_UPCOMING: usize = 3;
+/// Verifikasi bot sering hanya sesaat, tetapi permintaan beruntun memperburuknya.
+const BOT_CHECK_WAITS: [u64; 2] = if cfg!(test) { [1, 1] } else { [30, 120] };
+/// Penyiapan lagu berikutnya setelah verifikasi bot; dilipatgandakan setiap kali ditolak lagi.
+const PREPARE_WAIT_SECS: u64 = 120;
+const MAX_PREPARE_WAIT_SECS: u64 = 3600;
+/// Pengunjung yang sama dipakai paling lama sehari, juga setelah aplikasi dibuka ulang.
+const VISITOR_SETTING: &str = "stream_visitor";
+const VISITOR_AGE_SECS: u64 = 24 * 3600;
 
 #[derive(Debug, Clone)]
 pub enum EngineCommand {
@@ -57,6 +65,8 @@ pub enum EngineEvent {
     TrackStarted { track: Track, source: &'static str },
     TrackFinished { track: Track, heard_ms: u64, completed: bool },
     Retrying { track: Track, reason: String },
+    /// YouTube meminta verifikasi. Dicoba lagi setelah `retry_secs`; `None` bila sudah menyerah.
+    BotCheck { retry_secs: Option<u64> },
     Skipped { track: Track, reason: String },
     Stopped { reason: Option<String> },
 }
@@ -101,6 +111,10 @@ impl Engine {
             upcoming: Vec::new(),
         });
         let now = Instant::now();
+        let innertube = match saved_visitor(&db) {
+            Some(visitor) => innertube.with_visitor(Some(visitor)),
+            None => innertube,
+        };
         let sources = Sources { innertube, db, cache };
         let worker = Worker {
             player,
@@ -110,6 +124,7 @@ impl Engine {
             next: None,
             preparing: None,
             prepare_after: now,
+            prepare_wait: PREPARE_WAIT_SECS,
             radio_pending: false,
             radio_after: now,
             waiting_for_radio: false,
@@ -172,6 +187,17 @@ struct Audio {
     loudness_db: Option<f32>,
 }
 
+fn unix_now() -> u64 {
+    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
+
+/// Tersimpan sebagai "waktu identitas".
+fn saved_visitor(db: &Database) -> Option<String> {
+    let saved = db.get_setting(VISITOR_SETTING).ok()??;
+    let (since, visitor) = saved.split_once(' ')?;
+    (unix_now().checked_sub(since.parse().ok()?)? < VISITOR_AGE_SECS).then(|| visitor.to_string())
+}
+
 #[derive(Clone)]
 struct Sources {
     innertube: InnerTubeClient,
@@ -200,7 +226,13 @@ impl Sources {
             }
         }
 
-        let info = self.innertube.get_stream_info(&track.video_id).await?;
+        let before = self.innertube.visitor().await;
+        let info = self.innertube.get_stream_info(&track.video_id).await;
+        let visitor = self.innertube.visitor().await;
+        if let Some(visitor) = visitor.filter(|v| before.as_ref() != Some(v)) {
+            self.db.set_setting(VISITOR_SETTING, &format!("{} {visitor}", unix_now()))?;
+        }
+        let info = info?;
         let format = info.best_audio_format().ok_or_else(|| CoreError::Extraction("No audio format".to_string()))?;
         if track.title == track.video_id {
             track.title = info.title.clone();
@@ -242,6 +274,7 @@ struct Current {
     position_ms: u64,
     heard_ms: u64,
     attempts: u32,
+    bot_checks: usize,
     /// Waktu dengar saat kegagalan terakhir; percobaan dihitung dari nol hanya setelah ada kemajuan.
     heard_at_failure: u64,
     skip_cache: bool,
@@ -260,6 +293,7 @@ impl Current {
             position_ms: 0,
             heard_ms: 0,
             attempts: 0,
+            bot_checks: 0,
             heard_at_failure: 0,
             skip_cache: false,
             retry_at: None,
@@ -288,6 +322,7 @@ struct Worker {
     next: Option<Next>,
     preparing: Option<String>,
     prepare_after: Instant,
+    prepare_wait: u64,
     radio_pending: bool,
     radio_after: Instant,
     waiting_for_radio: bool,
@@ -557,6 +592,20 @@ impl Worker {
         self.emit(EngineEvent::Retrying { track, reason });
     }
 
+    /// Menunggu lalu mencoba lagu yang sama; berhenti setelah semua jeda terpakai.
+    fn wait_for_bot_check(&mut self) {
+        let Some(current) = &mut self.current else { return };
+        let retry_secs = BOT_CHECK_WAITS.get(current.bot_checks).copied();
+        current.bot_checks += 1;
+        current.retry_at = retry_secs.map(|secs| Instant::now() + Duration::from_secs(secs));
+        warn!("YouTube asks for bot verification; next attempt: {retry_secs:?} s");
+        self.emit(EngineEvent::BotCheck { retry_secs });
+        if retry_secs.is_none() {
+            self.finish(false);
+            self.halt(None);
+        }
+    }
+
     fn on_player(&mut self, event: PlayerEvent) {
         let Some(current) = &mut self.current else { return };
         match event {
@@ -614,7 +663,7 @@ impl Worker {
             Job::Resolved(_, Ok((track, audio))) => self.play(track, audio),
             Job::Resolved(_, Err(e)) => match e {
                 CoreError::Network(_) => self.retry(e.to_string(), MAX_NETWORK_ATTEMPTS),
-                CoreError::BotCheck(_) => self.halt(Some(e.to_string())),
+                CoreError::BotCheck(_) => self.wait_for_bot_check(),
                 _ => self.skip(e.to_string()),
             },
             Job::Prepared(video_id, result) => {
@@ -622,13 +671,19 @@ impl Worker {
                     self.preparing = None;
                 }
                 match result {
-                    Ok((track, audio)) if self.queue.peek_next(true).is_some_and(|t| t.video_id == video_id) => {
-                        self.next = Some(Next { track, audio, entry: None });
+                    Ok((track, audio)) => {
+                        self.prepare_wait = PREPARE_WAIT_SECS;
+                        if self.queue.peek_next(true).is_some_and(|t| t.video_id == video_id) {
+                            self.next = Some(Next { track, audio, entry: None });
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => {
                         warn!("Could not prepare {}: {}", video_id, e);
-                        let wait = if matches!(e, CoreError::BotCheck(_)) { 3600 } else { 30 };
+                        let mut wait = 30;
+                        if matches!(e, CoreError::BotCheck(_)) {
+                            wait = self.prepare_wait;
+                            self.prepare_wait = (wait * 2).min(MAX_PREPARE_WAIT_SECS);
+                        }
                         self.prepare_after = Instant::now() + Duration::from_secs(wait);
                     }
                 }
@@ -899,7 +954,7 @@ mod tests {
 
     /// YouTube tiruan. URL pertama putus di tengah lagu lalu ditolak; URL berikutnya utuh.
     /// Mengembalikan alamat dan jumlah permintaan `player`.
-    fn fake_youtube(audio: Vec<u8>, bot_check: bool) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    fn fake_youtube(audio: Vec<u8>, bot_checks: usize) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -922,7 +977,7 @@ mod tests {
                         reply("200 OK", String::new(), body.len(), body);
                     } else if request.contains("/player") {
                         let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                        let body = if bot_check {
+                        let body = if n <= bot_checks {
                             r#"{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Sign in to confirm you're not a bot"}}"#.to_string()
                         } else {
                             format!(
@@ -980,7 +1035,7 @@ mod tests {
         let dir = temp("recovery");
         let wav = dir.join("a.wav");
         write_sine(&wav, 0, RATE * 14);
-        let (origin, players) = fake_youtube(std::fs::read(&wav).unwrap(), false);
+        let (origin, players) = fake_youtube(std::fs::read(&wav).unwrap(), 0);
         let (events, track) = play_against(&origin, &dir).await;
         assert_eq!(events.iter().filter(|e| matches!(e, EngineEvent::TrackStarted { .. })).count(), 1, "{events:?}");
         assert!(events.iter().any(|e| matches!(e, EngineEvent::Retrying { .. })), "{events:?}");
@@ -995,13 +1050,64 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn bot_checks(events: &[EngineEvent]) -> Vec<Option<u64>> {
+        events.iter().filter_map(|e| if let EngineEvent::BotCheck { retry_secs } = e { Some(*retry_secs) } else { None }).collect()
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn bot_check_stops_playback_without_retrying() {
-        let dir = temp("bot");
-        let (origin, players) = fake_youtube(Vec::new(), true);
+    async fn a_passing_bot_check_does_not_stop_the_music() {
+        let dir = temp("bot-pass");
+        let wav = dir.join("a.wav");
+        write_sine(&wav, 0, RATE * 2);
+        let (origin, players) = fake_youtube(std::fs::read(&wav).unwrap(), 2);
         let (events, _) = play_against(&origin, &dir).await;
-        assert!(matches!(&events[..], [EngineEvent::Stopped { reason: Some(r) }] if r.contains("bot")), "{events:?}");
-        assert_eq!(players.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(bot_checks(&events), [Some(1), Some(1)]);
+        assert!(events.iter().any(|e| matches!(e, EngineEvent::TrackFinished { completed: true, .. })), "{events:?}");
+        assert_eq!(players.load(std::sync::atomic::Ordering::SeqCst), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lasting_bot_check_stops_after_two_more_tries() {
+        let dir = temp("bot");
+        let (origin, players) = fake_youtube(Vec::new(), usize::MAX);
+        let (events, _) = play_against(&origin, &dir).await;
+        assert_eq!(bot_checks(&events), [Some(1), Some(1), None]);
+        assert!(matches!(events.last(), Some(EngineEvent::Stopped { reason: None })), "{events:?}");
+        assert_eq!(players.load(std::sync::atomic::Ordering::SeqCst), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_song_cancels_the_wait_and_the_visitor_is_kept() {
+        let dir = temp("bot-next");
+        let db = Database::in_memory().unwrap();
+        let cache = Arc::new(CacheManager::at(&dir, db.clone()).unwrap());
+        write_sine(&dir.join("tracks").join("b.m4a"), 0, RATE * 3);
+        let (origin, players) = fake_youtube(Vec::new(), usize::MAX);
+        let options = EngineOptions { mpv: vec![option("ao", "null")] };
+        let innertube = InnerTubeClient::with_locale("ID", "id").with_origin(&origin);
+        let engine = Engine::start(innertube, db.clone(), cache, options).unwrap();
+        let mut events = engine.subscribe();
+        engine.send(EngineCommand::SetAutoplay(false));
+        engine.send(EngineCommand::Play { tracks: ["a", "b"].map(Track::placeholder).to_vec(), start: 0 });
+        let mut seen = Vec::new();
+        let run = async {
+            loop {
+                match events.recv().await.unwrap() {
+                    EngineEvent::BotCheck { .. } => engine.send(EngineCommand::Next),
+                    EngineEvent::TrackStarted { track, .. } => seen.push(track.video_id),
+                    EngineEvent::Stopped { .. } => break,
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), run).await.expect("pemutaran tidak selesai");
+        assert_eq!((seen, players.load(std::sync::atomic::Ordering::SeqCst)), (vec!["b".to_string()], 1));
+        engine.shutdown().await;
+        assert_eq!(saved_visitor(&db).as_deref(), Some("tamu"));
+        db.set_setting(VISITOR_SETTING, &format!("{} lama", unix_now() - VISITOR_AGE_SECS)).unwrap();
+        assert_eq!(saved_visitor(&db), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

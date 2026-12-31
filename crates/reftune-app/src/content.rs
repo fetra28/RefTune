@@ -227,9 +227,13 @@ fn home(feed: HomeFeed, mood: Option<String>, services: &Services) -> Content {
     tabs.extend(feed.moods.into_iter().map(|m| (m.title, Route::Home(Some(m.params)))));
     let recent = if mood.is_none() { HistoryRepository::new(&services.db).get_recent(100).unwrap_or_default() } else { Vec::new() };
     let mut seen = HashSet::new();
-    let recent: Vec<_> = recent.into_iter().filter(|t| seen.insert(t.video_id.clone())).take(20).collect();
-    let recent = shelf(T::ListenAgain.s(), recent.into_iter().map(CatalogItem::Track).collect());
-    let shelves = feed.shelves.into_iter().filter_map(|Shelf { title, items }| shelf(title, items));
+    // Versi lagu dan versi video punya ID berbeda, tetapi tampak sama di rak.
+    let mut new = |t: &Track| seen.insert(t.video_id.clone()) & seen.insert(format!("{}\n{}", t.title, t.artist_name).to_lowercase());
+    let mut recent: Vec<_> = recent.into_iter().filter(&mut new).take(20).map(CatalogItem::Track).collect();
+    let (again, shelves): (Vec<_>, Vec<_>) = feed.shelves.into_iter().partition(|shelf| shelf.listen_again);
+    recent.extend(again.into_iter().flat_map(|shelf| shelf.items).filter(|item| !matches!(item, CatalogItem::Track(t) if !new(t))));
+    let recent = shelf(T::ListenAgain.s(), recent);
+    let shelves = shelves.into_iter().filter_map(|Shelf { title, items, .. }| shelf(title, items));
     Content { tabs, sections: recent.into_iter().chain(shelves).collect(), empty: Some(T::EmptyPage), ..Default::default() }
 }
 
@@ -373,7 +377,8 @@ mod tests {
 
         assert!(get(Route::Home(None)).is_err());
         let song = track("a", "Lagu", "Artis", 60_000);
-        let feed = HomeFeed { moods: vec![], shelves: vec![Shelf { title: "Mix".into(), items: vec![CatalogItem::Track(song.clone())] }] };
+        let row = |title: &str, listen_again, songs: Vec<Track>| Shelf { title: title.into(), listen_again, items: songs.into_iter().map(CatalogItem::Track).collect() };
+        let feed = HomeFeed { moods: vec![], shelves: vec![row("Mix", false, vec![song.clone()])] };
         db.set_setting(HOME_SETTING, &serde_json::to_string(&feed).unwrap()).unwrap();
         let home = get(Route::Home(None)).unwrap();
         assert!(home.notice.is_some() && home.sections.len() == 1);
@@ -382,6 +387,14 @@ mod tests {
         TrackRepository::new(&db).upsert(&song).unwrap();
         TrackRepository::new(&db).toggle_like("a").unwrap();
         HistoryRepository::new(&db).record_play("a", 45_000, true).unwrap();
+        // Rak "Putar lagi" dari YouTube menyatu dengan riwayat di perangkat.
+        let again = vec![song.clone(), track("video", "LAGU", "artis", 0), track("b", "Lain", "Artis", 0)];
+        let feed = HomeFeed { moods: vec![], shelves: vec![row("Mix", false, vec![song.clone()]), row("Listen again", true, again)] };
+        let shelves: Vec<_> = super::home(feed, None, &services).sections.into_iter().map(|s| match s {
+            Section::Shelf { title, items } => (title, items.iter().map(|i| if let CatalogItem::Track(t) = i { t.video_id.as_str() } else { "" }).collect::<String>()),
+            _ => panic!(),
+        }).collect();
+        assert_eq!(shelves, [(T::ListenAgain.s().to_string(), "ab".to_string()), ("Mix".into(), "a".into())]);
         let playlist = PlaylistRepository::new(&db).create("P", None).unwrap();
         for route in [
             Route::Library(LibraryTab::Liked),

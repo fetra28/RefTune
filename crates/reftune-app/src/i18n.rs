@@ -147,6 +147,9 @@ texts! {
     DownloadFailed: "Download failed: {}", "Unduhan gagal: {}";
     SongSkipped: "Skipped {}", "{} dilewati";
     PlaybackStopped: "Playback stopped", "Pemutaran berhenti";
+    BotCheckWait: "YouTube is asking for a bot check. Trying again in {} seconds.", "YouTube meminta verifikasi bot. Dicoba lagi dalam {} detik.";
+    BotCheckStopped: "Playback stopped. YouTube keeps asking for a bot check. Wait a few minutes, then press play.", "Pemutaran berhenti. YouTube masih meminta verifikasi bot. Tunggu beberapa menit, lalu putar lagi.";
+    BotCheckDownload: "YouTube is asking for a bot check. Wait a few minutes, then download again.", "YouTube meminta verifikasi bot. Tunggu beberapa menit, lalu unduh lagi.";
 
     Queue: "Queue", "Antrean";
     Lyrics: "Lyrics", "Lirik";
@@ -170,6 +173,10 @@ texts! {
     LyricsFailed: "Could not load lyrics", "Lirik gagal dimuat";
     LyricsPlain: "These lyrics are not synced to the music.", "Lirik ini tidak mengikuti musik.";
     LyricsSource: "Source: {}", "Sumber: {}";
+    LyricsSourcePick: "Lyrics source", "Sumber lirik";
+    LyricsAuto: "Automatic", "Otomatis";
+    LyricsSearching: "Searching for lyrics", "Mencari lirik";
+    LyricsSourceNone: "{} has no lyrics for this song.", "{} tidak punya lirik lagu ini.";
 
     Loading: "Loading", "Memuat";
     LoadFailed: "Could not load this page", "Halaman ini gagal dimuat";
@@ -267,6 +274,14 @@ texts! {
     HistoryCleared: "History and stats cleared", "Riwayat dan statistik dihapus";
     Clear: "Clear", "Hapus";
     Version: "Version", "Versi";
+    Updates: "Automatic updates", "Update otomatis";
+    UpdatesHelp: "Checks GitHub once a day and downloads new versions. They are only installed when you choose to.", "Memeriksa GitHub sekali sehari dan mengunduh versi baru. Baru dipasang bila Anda memilihnya.";
+    CheckUpdate: "Check now", "Periksa sekarang";
+    GettingUpdate: "Checking…", "Memeriksa…";
+    UpToDate: "RefTune is up to date", "RefTune sudah versi terbaru";
+    InstallUpdate: "Install version {}", "Pasang versi {}";
+    InstallUpdateHelp: "RefTune closes, installs version {}, and opens again", "RefTune menutup, memasang versi {}, lalu terbuka lagi";
+    UpdateFailed: "The update did not work: {}", "Update gagal: {}";
     AboutText: "An unofficial YouTube Music player. RefTune is not affiliated with Google or YouTube.", "Pemutar YouTube Music tidak resmi. RefTune tidak berafiliasi dengan Google atau YouTube.";
     Log: "Log", "Log";
     LogHelp: "Useful when reporting a problem. It is never sent anywhere; check it before sharing.", "Berguna saat melaporkan masalah. Log tidak pernah dikirim; periksa isinya sebelum dibagikan.";

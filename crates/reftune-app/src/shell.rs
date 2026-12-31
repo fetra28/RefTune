@@ -561,8 +561,10 @@ impl Shell {
                 )
                 .child(
                     h_flex().flex_1().justify_end().px_2().child(
-                        div()
+                        h_flex()
+                            .gap_2()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .children(update_button(width < ICONS_ONLY, cx))
                             .child(account_button(width < ICONS_ONLY, cx)),
                     ),
                 ),

@@ -1,5 +1,5 @@
 //! Kartu "Listening to RefTune" di Discord. Berjalan di thread sendiri: Discord yang tertutup atau macet tidak mengganggu musik.
-use discord_rich_presence::activity::{Activity, ActivityType, Assets, Button, Timestamps};
+use discord_rich_presence::activity::{Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -116,6 +116,8 @@ fn activity(now: &NowPlaying) -> Activity<'static> {
     }
     let mut activity = Activity::new()
         .activity_type(ActivityType::Listening)
+        // Daftar teman menampilkan "Listening to <artis>", bukan nama aplikasi.
+        .status_display_type(StatusDisplayType::State)
         .details(text(&now.title))
         .state(text(&now.artist))
         .timestamps(times)
@@ -162,6 +164,7 @@ mod tests {
         }
         let json = serde_json::to_value(activity(&song())).unwrap();
         assert_eq!(json["type"], 2);
+        assert_eq!((&json["status_display_type"], &json["state"]), (&1.into(), &"Artis".into()));
         assert_eq!(json["timestamps"]["end"], 1_060_000);
         let long = NowPlaying { cover_url: Some(format!("https://{}", "a".repeat(300))), duration_ms: 0, ..song() };
         let json = serde_json::to_value(activity(&long)).unwrap();

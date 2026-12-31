@@ -101,6 +101,9 @@ pub enum CatalogItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Shelf {
     pub title: String,
+    /// Riwayat dengar milik akun, yang digabung dengan riwayat di perangkat.
+    #[serde(default)]
+    pub listen_again: bool,
     pub items: Vec<CatalogItem>,
 }
 

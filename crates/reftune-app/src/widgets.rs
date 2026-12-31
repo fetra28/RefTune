@@ -192,6 +192,15 @@ pub fn avatar(url: Option<&str>, size: Pixels, cx: &mut App) -> Div {
     }
 }
 
+/// Muncul bila versi baru sudah siap dipasang.
+pub fn update_button(icon_only: bool, cx: &App) -> Option<Button> {
+    let version = store(cx).read(cx).update.ready.as_ref()?.version.clone();
+    let button = Button::new("install-update").small().primary().icon(Icon::new(I::Download)).tooltip(T::InstallUpdateHelp.with(&version));
+    let label = T::InstallUpdate.with(version);
+    let button = if icon_only { button.accessibility_label(label) } else { button.label(label) };
+    Some(button.on_click(|_, _, cx| act(cx, |s, cx| s.install_update(cx))))
+}
+
 /// Tombol masuk di kanan atas; setelah masuk menjadi foto akun dengan menu.
 pub fn account_button(icon_only: bool, cx: &mut App) -> AnyElement {
     let store = store(cx);

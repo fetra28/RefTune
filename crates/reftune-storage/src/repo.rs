@@ -600,34 +600,43 @@ pub struct LyricsRepository {
     conn: Arc<Mutex<Connection>>,
 }
 
+pub struct SavedLyrics {
+    /// `None`: sudah dicari dan tidak ada.
+    pub lyrics: Option<Lyrics>,
+    /// Sumbernya dipilih pengguna.
+    pub chosen: bool,
+    /// `false`: sudah waktunya mencari lagi.
+    pub fresh: bool,
+}
+
 impl LyricsRepository {
-    /// Lagu tanpa lirik dicari lagi setelah seminggu.
+    /// Lagu tanpa lirik bertimestamp dicari lagi setelah seminggu.
     const RETRY_AFTER: i64 = 7 * 24 * 3600;
 
     pub fn new(db: &Database) -> Self {
         Self { conn: db.connection() }
     }
 
-    /// `None`: belum pernah dicari. `Some(None)`: sudah dicari dan tidak ada.
-    pub fn get(&self, video_id: &str) -> Option<Option<Lyrics>> {
-        let (json, fetched_at): (Option<String>, i64) = self
+    pub fn get(&self, video_id: &str) -> Option<SavedLyrics> {
+        let (json, fetched_at, chosen): (Option<String>, i64, bool) = self
             .conn
             .lock()
-            .query_row("SELECT lyrics_json, fetched_at FROM lyrics_cache WHERE video_id = ?1", [video_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT lyrics_json, fetched_at, chosen FROM lyrics_cache WHERE video_id = ?1", [video_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .ok()?;
-        match json {
-            Some(json) => serde_json::from_str(&json).ok().map(Some),
-            None => (current_timestamp() - fetched_at < Self::RETRY_AFTER).then_some(None),
-        }
+        let lyrics: Option<Lyrics> = json.map(|json| serde_json::from_str(&json)).transpose().ok()?;
+        let settled = chosen || lyrics.as_ref().is_some_and(|l| l.is_synced);
+        Some(SavedLyrics { lyrics, chosen, fresh: settled || current_timestamp() - fetched_at < Self::RETRY_AFTER })
     }
 
-    pub fn put(&self, video_id: &str, lyrics: Option<&Lyrics>) -> Result<()> {
+    pub fn put(&self, video_id: &str, lyrics: Option<&Lyrics>, chosen: bool) -> Result<()> {
         let json = lyrics.map(serde_json::to_string).transpose().map_err(|e| CoreError::Storage(e.to_string()))?;
         self.conn
             .lock()
             .execute(
-                "INSERT OR REPLACE INTO lyrics_cache (video_id, provider, lyrics_json, fetched_at) VALUES (?1, ?2, ?3, ?4)",
-                params![video_id, lyrics.map(|l| &l.provider), json, current_timestamp()],
+                "INSERT OR REPLACE INTO lyrics_cache (video_id, provider, lyrics_json, fetched_at, chosen) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![video_id, lyrics.map(|l| &l.provider), json, current_timestamp(), chosen],
             )
             .map_err(|e| CoreError::Storage(format!("Failed to cache lyrics: {}", e)))?;
         Ok(())
@@ -969,10 +978,16 @@ mod tests {
 
         let cache = LyricsRepository::new(&db);
         assert!(cache.get("a").is_none());
-        cache.put("a", None).unwrap();
-        assert!(matches!(cache.get("a"), Some(None)));
-        let lyrics = Lyrics { video_id: "a".into(), lines: vec![], is_synced: true, provider: "P".into() };
-        cache.put("a", Some(&lyrics)).unwrap();
-        assert_eq!(cache.get("a").unwrap().unwrap().provider, "P");
+        cache.put("a", None, false).unwrap();
+        assert!(cache.get("a").is_some_and(|saved| saved.lyrics.is_none() && saved.fresh));
+        let old = || db.connection().lock().execute("UPDATE lyrics_cache SET fetched_at = 0", []).unwrap();
+        // (bertimestamp, dipilih pengguna) dan apakah masih dipakai setelah lama.
+        for (is_synced, chosen, kept) in [(true, false, true), (false, false, false), (false, true, true)] {
+            let lyrics = Lyrics { video_id: "a".into(), lines: vec![], is_synced, provider: "P".into() };
+            cache.put("a", Some(&lyrics), chosen).unwrap();
+            old();
+            let saved = cache.get("a").unwrap();
+            assert_eq!((saved.lyrics.unwrap().provider.as_str(), saved.chosen, saved.fresh), ("P", chosen, kept));
+        }
     }
 }
